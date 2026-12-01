@@ -36,7 +36,7 @@ stayed at -1 ("battle: press Me: P0 / P1").
 `release/NullsMenuInjector.apk` is a small Android app (source in `injector-app/`) that injects the menu into an installed Nulls app with root:
 
 - **Nulls Royale** (`nullsroyale.rel.free`, the normal game): installs the menu plus the mod's `libscid_sdk.so`. That file is the normal Nulls Connect library with one extra dependency that loads the menu. The original `libscid_sdk.so` is backed up and restored on Remove. The menu keeps its settings and crash log in `/data/data/nullsroyale.rel.free/hud`, which is this app's own folder.
-- **Old mod APK** (`nullsroyale.ai.clashserverlua`): installs just the menu.
+- **Second box: type any package name.** Installs the menu plus the loader `libscid_sdk.so`, the same as for the normal game. If you type the old mod APK (`nullsroyale.ai.clashserverlua`), it installs just the menu, because that APK already loads it. The typed name is remembered, and only valid package names are accepted.
 - After injecting, it closes the game (so the menu loads) and reopens it.
 
 Why the normal game is better: the old mod APK crashes when a match ends. Android's crash log shows `libg.so` (the game itself, identical to the normal app's) aborting on a Java class lookup that fails in the repackaged APK. The menu isn't involved. In that APK the menu also couldn't save its settings or crash log, because it was hard-coded to the normal app's folder.

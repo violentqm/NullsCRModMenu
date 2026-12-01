@@ -50,7 +50,7 @@ import java.util.zip.ZipFile;
 public class MainActivity extends Activity {
 
     static final class BuildInfo {
-        static final String VERSION = "1.2";
+        static final String VERSION = "1.3";
     }
 
     static final String NORMAL_PKG = "nullsroyale.rel.free";
@@ -70,7 +70,9 @@ public class MainActivity extends Activity {
 
     String target = NORMAL_PKG;
     TextView logView, rootView;
-    Button normalBtn, modBtn;
+    Button normalBtn;
+    android.widget.EditText customBox;
+    boolean customSelected;
 
     // ---------------------------------------------------------------- UI
 
@@ -138,19 +140,47 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         normalBtn = button("Nulls Royale\nnullsroyale.rel.free", ACCENT);
-        modBtn = button("Old mod APK\nnullsroyale.ai.clashserverlua", ACCENT_DARK);
-        for (Button b : new Button[]{normalBtn, modBtn}) {
-            b.setTextSize(13);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(64), 1f);
-            lp.topMargin = dp(8);
-            b.setLayoutParams(lp);
-        }
-        ((LinearLayout.LayoutParams) modBtn.getLayoutParams()).leftMargin = dp(10);
+        normalBtn.setTextSize(13);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, dp(64), 1f);
+        nlp.topMargin = dp(8);
+        normalBtn.setLayoutParams(nlp);
+
+        // second box: type any package name
+        customBox = new android.widget.EditText(this);
+        customBox.setHint("Type package name");
+        customBox.setHintTextColor(DIM);
+        customBox.setTextColor(TEXT);
+        customBox.setTextSize(13);
+        customBox.setSingleLine(true);
+        customBox.setGravity(Gravity.CENTER);
+        customBox.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        customBox.setPadding(dp(10), 0, dp(10), 0);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(64), 1f);
+        clp.topMargin = dp(8);
+        clp.leftMargin = dp(10);
+        customBox.setLayoutParams(clp);
+        customBox.setText(getSharedPreferences("injector", MODE_PRIVATE).getString("custom", ""));
         row.addView(normalBtn);
-        row.addView(modBtn);
+        row.addView(customBox);
         col.addView(row);
-        normalBtn.setOnClickListener(v -> selectTarget(NORMAL_PKG));
-        modBtn.setOnClickListener(v -> selectTarget(MOD_PKG));
+        normalBtn.setOnClickListener(v -> {
+            customBox.clearFocus();
+            selectCustom(false);
+        });
+        customBox.setOnFocusChangeListener((v, has) -> {
+            if (has) selectCustom(true);
+        });
+        customBox.setOnClickListener(v -> selectCustom(true));
+        customBox.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence c, int a, int b, int d) {}
+            public void onTextChanged(CharSequence c, int a, int b, int d) {}
+            public void afterTextChanged(android.text.Editable e) {
+                selectCustom(true);
+                getSharedPreferences("injector", MODE_PRIVATE).edit().putString("custom", e.toString().trim()).apply();
+            }
+        });
 
         Button inject = button("Inject menu", ACCENT);
         Button status = button("Check status", ACCENT_DARK);
@@ -160,18 +190,18 @@ public class MainActivity extends Activity {
         Button diag = button("Collect crash info", ACCENT_DARK);
         Button copy = button("Copy log", ACCENT_DARK);
         for (Button b : new Button[]{inject, status, open, update, remove, diag, copy}) col.addView(b);
-        diag.setOnClickListener(v -> run(() -> collectCrashInfo(target)));
+        diag.setOnClickListener(v -> withTarget(pkg -> run(() -> collectCrashInfo(pkg))));
         copy.setOnClickListener(v -> {
             android.content.ClipboardManager cm =
                     (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             cm.setPrimaryClip(android.content.ClipData.newPlainText("Nulls injector log", logView.getText()));
             android.widget.Toast.makeText(this, "Log copied", android.widget.Toast.LENGTH_SHORT).show();
         });
-        inject.setOnClickListener(v -> run(() -> inject(target, false)));
-        status.setOnClickListener(v -> run(() -> status(target)));
-        open.setOnClickListener(v -> openGame(target));
+        inject.setOnClickListener(v -> withTarget(pkg -> run(() -> inject(pkg, false))));
+        status.setOnClickListener(v -> withTarget(pkg -> run(() -> status(pkg))));
+        open.setOnClickListener(v -> withTarget(pkg -> run(() -> openGame(pkg))));
         update.setOnClickListener(v -> run(this::downloadLatest));
-        remove.setOnClickListener(v -> run(() -> remove(target)));
+        remove.setOnClickListener(v -> withTarget(pkg -> run(() -> remove(pkg))));
 
         TextView logTitle = label("Log", 13, DIM, true);
         logTitle.setPadding(0, dp(18), 0, dp(6));
@@ -185,7 +215,7 @@ public class MainActivity extends Activity {
         col.addView(logView);
 
         setContentView(scroll);
-        selectTarget(NORMAL_PKG);
+        selectCustom(false);
 
         // If the injector itself crashed last time, show why.
         final File own = new File(getFilesDir(), "injector_crash.txt");
@@ -218,10 +248,26 @@ public class MainActivity extends Activity {
         });
     }
 
-    void selectTarget(String pkg) {
+    void selectCustom(boolean custom) {
+        customSelected = custom;
+        normalBtn.setBackground(rounded(custom ? ACCENT_DARK : ACCENT, 0));
+        customBox.setBackground(rounded(custom ? ACCENT : ACCENT_DARK, 0));
+    }
+
+    /** Package names only: letters, digits, underscores, separated by dots. Also keeps shell commands safe. */
+    static boolean validPackage(String p) {
+        return p.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+") && p.length() <= 200;
+    }
+
+    void withTarget(java.util.function.Consumer<String> action) {
+        String pkg = customSelected ? customBox.getText().toString().trim() : NORMAL_PKG;
+        if (!validPackage(pkg)) {
+            log(pkg.isEmpty() ? "Type a package name in the second box first."
+                    : "\"" + pkg + "\" isn't a valid package name (example: nullsroyale.rel.free).");
+            return;
+        }
         target = pkg;
-        normalBtn.setBackground(rounded(pkg.equals(NORMAL_PKG) ? ACCENT : ACCENT_DARK, 0));
-        modBtn.setBackground(rounded(pkg.equals(MOD_PKG) ? ACCENT : ACCENT_DARK, 0));
+        action.accept(pkg);
     }
 
     void log(String s) {
@@ -331,7 +377,7 @@ public class MainActivity extends Activity {
             log("Game version matches Nulls v16.");
         }
         try {
-            boolean normal = pkg.equals(NORMAL_PKG);
+            boolean normal = !pkg.equals(MOD_PKG);  // only the old mod APK has the loader built in
             File menu = stage(MENU);
             File scid = normal ? stage(SCID) : null;
             String app = new File(apk).getParent();
@@ -359,7 +405,7 @@ public class MainActivity extends Activity {
                 log("Done: " + d);
                 log("The game was closed so it loads the menu; reopening it now.");
                 log("When it's fully open, come back and tap \"Check status\".");
-                ui.postDelayed(() -> openGame(pkg), 800);
+                ui.postDelayed(() -> run(() -> openGame(pkg)), 800);
             } else {
                 log("Failed (" + r.code + "): " + r.out);
             }
@@ -376,7 +422,7 @@ public class MainActivity extends Activity {
         }
         String d = new File(apk).getParent() + "/lib/arm64";
         String s = "rm -f " + q(d + "/" + MENU) + "\n"
-                + (pkg.equals(NORMAL_PKG)
+                + (!pkg.equals(MOD_PKG)
                 ? "if [ -f " + q(d + "/" + SCID + ".orig") + " ]; then mv -f " + q(d + "/" + SCID + ".orig") + " "
                 + q(d + "/" + SCID) + "; else rm -f " + q(d + "/" + SCID) + "; fi\n"
                 : "")
@@ -428,11 +474,13 @@ public class MainActivity extends Activity {
 
     void openGame(String pkg) {
         Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
-        if (i == null) {
-            log(pkg + " is not installed.");
+        if (i != null) {
+            ui.post(() -> startActivity(i));
             return;
         }
-        startActivity(i);
+        // apps we can't see without extra permissions: launch through root
+        Shell r = su("monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1");
+        if (r.out.contains("No activities found") || r.code != 0) log("Couldn't open " + pkg + " (is it installed?).");
     }
 
     void downloadLatest() {
