@@ -11,6 +11,7 @@ Patches for the ImGui mod menu (`lib/arm64-v8a/clashserverlua.so`) in
 | Removed **Freeze enemy**, **Free cards**, **Auto play** (and its Slot Y panel), **Elixir speed** | The menu jumps straight from the Preview / Me row to the Map row (`0x4790c: b 0x4a860`). Their toggles are in `.bss`, aren't saved to the config, and only those buttons set them, so they stay off. |
 | Fixed Auto mode for **Me: P0 / P1** | Auto mode now uses the orientation of the battle camera that the menu already captures each frame (`m0` at `0x10c238`): `m0 > 0` means P1 and `m0 < 0` means P0. The library already uses the same rule for Auto **Flip labels**. If there's no fresh camera sample (within 2 s of the current battle's elixir tick), it falls back to the old heuristic. |
 | Fixed Auto mode for **Flip labels** | Auto flip is calculated from the detected player (`flip = (me == P0)`). It never worked because detection never resolved. Fixing detection fixes it. |
+| Restyled the **menu toggle** | The toggle is the collapsed menu window (originally titled "Elixir"). The `Begin()` call is wrapped so that while it's collapsed it shows as a medium-sized, ~70% transparent grey-white bar with faint "Menu" text, about 22% of the screen's short side wide. Opening it works as before (tap the arrow, or double-tap the bar), and the open menu looks unchanged. Colours and width are constants at the top of `tools/patch_menu.py`. |
 
 Why the old Auto detection failed: it compared per-player "bottom bar" and
 "top bar" elixir-tick counters. The top-bar counter (`0x11bc30`) is reset but
