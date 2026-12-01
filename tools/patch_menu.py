@@ -82,6 +82,30 @@ ENABLE_CAMERA_AUTO_ME = True
 AUTO_STATE  = 0x121F20  # +0 battle id, +8 battle start ms, +0x10 pos/neg counts, +0x18 last camera ms
 AUTO_DELAY_MS = 2000
 AUTO_SAMPLES  = 60
+
+# Root cause of Auto Me never resolving (in the original menu too): the elixir
+# hook stores the component pointer exactly as the game passes it, including
+# Android's heap pointer tag in the top byte, while the menu compares those
+# slots with *untagged* component pointers. Strip the tag after calling the
+# original function (the game still gets the tagged pointer).
+ELIXIR_HOOK_TAG = 0x66CC4   # "adrp x8, #0x11b000" right after the original call
+
+# Preview / deck viewer (HUD at 0x563A4..0x57DC0) colours -> menu theme
+HUD_RANGE = (0x563A4, 0x57DC0)
+HUD_COLORS = {
+    0xE81E100C: 0xED17110F,  # panel background
+    0xF0465C18: 0xA6FF5C7C,  # "YOUR HAND" header (was green)  -> violet
+    0xF0302468: 0xA6FF7C5C,  # "ENEMY HAND" header (was red)   -> indigo
+    0x4696E6FF: 0x14FFFFFF,  # header highlight gradient (was yellow)
+    0x0096E6FF: 0x00FFFFFF,
+    0x4646C8FF: 0x38FF5C7C,  # outer glow (was gold)            -> violet
+    0xEB54C4F0: 0x2EFFFFFF,  # border (was gold)                -> soft white
+    0xEB340C28: 0xEB241A1A,  # card tile background
+    0xD22D1419: 0xD2241A1A,
+    0xC814050A: 0xC8130F0D,
+    0xC81E0614: 0xC8171111,
+    0xBE261612: 0xBE241A1A,
+}
 CAVE        = 0x47910   # dead code after SKIP_FROM, reused for new detection
 FMT_TAIL    = 0x45EE4   # stores w3 -> detected player (0x108f80), x4 = suffix
 EMPTY_STR   = 0xF8F4    # ""
@@ -662,35 +686,41 @@ def main(src, dst):
     buf[tbl:tbl+len(data)] = data
     assert tbl + len(data) <= CAVE_B, hex(tbl + len(data))
 
-    # recolour the menu's on/off toggle buttons (movz/movk immediate pairs)
-    ins = list(cs.disasm(bytes(buf[0x3E400:0x66000]), 0x3E400))  # mod code
-    recol = {k: 0 for k in TOGGLE_COLORS}
-    for i, x in enumerate(ins):
-        if x.mnemonic != "mov" or not x.op_str.startswith("w"):
-            continue
-        if 0x4790C <= x.address < 0x47B4C or 0x4A6F8 <= x.address < 0x4A860:
-            continue  # dead code reused for patches
-        reg, _, imm = x.op_str.partition(", #")
-        try:
-            lo = int(imm, 0)
-        except ValueError:
-            continue
-        if lo > 0xFFFF:
-            continue
-        for y in ins[i+1:i+24]:
-            if y.mnemonic == "movk" and y.op_str.startswith(reg + ",") and y.op_str.endswith("lsl #16"):
-                hi = int(y.op_str.split("#")[1].split(",")[0], 0)
-                old = (hi << 16) | lo
-                if old in TOGGLE_COLORS:
-                    new = TOGGLE_COLORS[old]
-                    patches.append((x.address, asm(f"movz {reg}, #{new & 0xFFFF:#x}", x.address)))
-                    patches.append((y.address, asm(f"movk {reg}, #{new >> 16:#x}, lsl #16", y.address)))
-                    recol[old] += 1
-                break
-            if y.op_str.startswith(reg + ",") or y.op_str.startswith(reg + " "):
-                break
-    print("recoloured:", {hex(k): v for k, v in recol.items()})
-    assert all(v >= 17 for v in recol.values()), recol  # 17 live toggles (3 removed ones are dead code)
+    def recolour(lo_addr, hi_addr, table):
+        ins = list(cs.disasm(bytes(buf[lo_addr:hi_addr]), lo_addr))
+        done = {k: 0 for k in table}
+        for i, x in enumerate(ins):
+            if x.mnemonic != "mov" or not x.op_str.startswith("w"):
+                continue
+            if 0x4790C <= x.address < 0x47B4C or 0x4A6F8 <= x.address < 0x4A860:
+                continue  # dead code reused for patches
+            reg, _, imm = x.op_str.partition(", #")
+            try:
+                lo = int(imm, 0)
+            except ValueError:
+                continue
+            if lo > 0xFFFF:
+                continue
+            for y in ins[i+1:i+24]:
+                if y.mnemonic == "movk" and y.op_str.startswith(reg + ",") and y.op_str.endswith("lsl #16"):
+                    hi = int(y.op_str.split("#")[1].split(",")[0], 0)
+                    old = (hi << 16) | lo
+                    if old in table:
+                        new = table[old]
+                        patches.append((x.address, asm(f"movz {reg}, #{new & 0xFFFF:#x}", x.address)))
+                        patches.append((y.address, asm(f"movk {reg}, #{new >> 16:#x}, lsl #16", y.address)))
+                        done[old] += 1
+                    break
+                if y.op_str.startswith(reg + ",") or y.op_str.startswith(reg + " "):
+                    break
+        return done
+
+    recol = recolour(0x3E400, 0x66000, TOGGLE_COLORS)
+    print("recoloured toggles:", {hex(k): v for k, v in recol.items()})
+    assert all(v >= 17 for v in recol.values()), recol  # 17 live toggles
+    hud = recolour(*HUD_RANGE, HUD_COLORS)
+    print("recoloured HUD:", {hex(k): v for k, v in hud.items()})
+    assert all(v >= 1 for v in hud.values()), hud
 
     a = CAVE_A
     chunks = {}
@@ -723,6 +753,15 @@ def main(src, dst):
         patches.append((p, code))
         patches.append((site, asm(f"b {p:#x}", site)))
         p += len(code)
+    assert dis1(buf, ELIXIR_HOOK_TAG) == "adrp x8, #0x11b000", dis1(buf, ELIXIR_HOOK_TAG)
+    code = asm(f"""
+    and  x21, x21, #0xffffffffffffff
+    adrp x8, {0x11B000:#x}
+    b    {ELIXIR_HOOK_TAG + 4:#x}
+""", p)
+    patches.append((p, code))
+    patches.append((ELIXIR_HOOK_TAG, asm(f"b {p:#x}", ELIXIR_HOOK_TAG)))
+    p += len(code)
     assert p <= CAVE_C_END
     for a, code in patches:
         buf[a:a+len(code)] = code
