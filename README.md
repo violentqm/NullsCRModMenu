@@ -1,1 +1,46 @@
 # NullsCRModMenu
+
+Patches for the ImGui mod menu (`lib/arm64-v8a/clashserverlua.so`) in
+`Nulls_v16_HackMenuVIP.ai (3).apk`. Only the menu library is changed:
+`libg.so` and `classes.dex` (the game and its server communication) are not touched.
+
+## Changes
+
+| Change | How |
+|---|---|
+| Removed **Freeze enemy**, **Free cards**, **Auto play** (and its Slot Y panel), **Elixir speed** | The menu jumps straight from the Preview / Me row to the Map row (`0x4790c: b 0x4a860`). Their toggles are in `.bss`, aren't saved to the config, and only those buttons set them, so they stay off. |
+| Fixed Auto mode for **Me: P0 / P1** | Auto mode now uses the orientation of the battle camera that the menu already captures each frame (`m0` at `0x10c238`): `m0 > 0` means P1 and `m0 < 0` means P0. The library already uses the same rule for Auto **Flip labels**. If there's no fresh camera sample (within 2 s of the current battle's elixir tick), it falls back to the old heuristic. |
+| Fixed Auto mode for **Flip labels** | Auto flip is calculated from the detected player (`flip = (me == P0)`). It never worked because detection never resolved. Fixing detection fixes it. |
+
+Why the old Auto detection failed: it compared per-player "bottom bar" and
+"top bar" elixir-tick counters. The top-bar counter (`0x11bc30`) is reset but
+never incremented anywhere in the library. The bottom-bar counter only gets a
+value when one player's elixir ticks at least twice as often as the other's.
+In a normal battle both players tick about equally, so the detected player
+stayed at -1 ("battle: press Me: P0 / P1").
+
+## Files
+
+- `patched/lib/arm64-v8a/clashserverlua.so`: the patched menu library.
+- `tools/patch_menu.py`: applies the patch to the original library. It checks the original instructions first.
+- `tools/replace_stored_entry.py`: swaps the library inside the APK in place.
+- `tools/SignApk.java`, `tools/VerifyApk.java`: v1/v2/v3 signing and verification using Google's `apksig`.
+
+## Rebuild
+
+```sh
+pip install keystone-engine capstone
+python3 tools/patch_menu.py original/clashserverlua.so clashserverlua.so
+cp original.apk unsigned.apk
+python3 tools/replace_stored_entry.py unsigned.apk lib/arm64-v8a/clashserverlua.so clashserverlua.so
+# apksig.jar: https://dl.google.com/dl/android/maven2/com/android/tools/build/apksig/8.7.3/apksig-8.7.3.jar
+javac -cp apksig.jar tools/SignApk.java tools/VerifyApk.java
+keytool -genkeypair -keystore mod.p12 -storetype PKCS12 -storepass android -alias mod -keyalg RSA -keysize 2048 -validity 10000 -dname CN=Mod
+java -cp apksig.jar:tools SignApk mod.p12 android mod unsigned.apk patched.apk
+java -cp apksig.jar:tools VerifyApk patched.apk
+```
+
+The re-signed APK has a different signature from the original, so uninstall the original before installing it.
+
+Note: `lib/armeabi-v7a/clashserverlua.so` in the original APK is the same
+64-bit binary, so a 32-bit process can't load it. It is left as is.
