@@ -49,6 +49,10 @@ import java.util.zip.ZipFile;
  */
 public class MainActivity extends Activity {
 
+    static final class BuildInfo {
+        static final String VERSION = "1.1";
+    }
+
     static final String NORMAL_PKG = "nulls.rel.free";
     static final String MOD_PKG = "nullsroyale.rel.free";
     /** CRC32 of lib/arm64-v8a/libg.so in the Nulls v16 build the menu was made for. */
@@ -153,7 +157,16 @@ public class MainActivity extends Activity {
         Button open = button("Open game", ACCENT_DARK);
         Button update = button("Download latest menu", ACCENT_DARK);
         Button remove = button("Remove menu", DANGER);
-        for (Button b : new Button[]{inject, status, open, update, remove}) col.addView(b);
+        Button diag = button("Collect crash info", ACCENT_DARK);
+        Button copy = button("Copy log", ACCENT_DARK);
+        for (Button b : new Button[]{inject, status, open, update, remove, diag, copy}) col.addView(b);
+        diag.setOnClickListener(v -> run(() -> collectCrashInfo(target)));
+        copy.setOnClickListener(v -> {
+            android.content.ClipboardManager cm =
+                    (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("Nulls injector log", logView.getText()));
+            android.widget.Toast.makeText(this, "Log copied", android.widget.Toast.LENGTH_SHORT).show();
+        });
         inject.setOnClickListener(v -> run(() -> inject(target, false)));
         status.setOnClickListener(v -> run(() -> status(target)));
         open.setOnClickListener(v -> openGame(target));
@@ -173,6 +186,28 @@ public class MainActivity extends Activity {
 
         setContentView(scroll);
         selectTarget(NORMAL_PKG);
+
+        // If the injector itself crashed last time, show why.
+        final File own = new File(getFilesDir(), "injector_crash.txt");
+        if (own.isFile()) {
+            try (BufferedReader br = new BufferedReader(new java.io.FileReader(own))) {
+                StringBuilder sb = new StringBuilder();
+                String l;
+                while ((l = br.readLine()) != null && sb.length() < 3000) sb.append(l).append('\n');
+                log("The injector crashed last time:\n" + sb);
+            } catch (Exception ignored) {
+            }
+            own.delete();
+        }
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((th, ex) -> {
+            try (java.io.PrintWriter pw = new java.io.PrintWriter(new FileOutputStream(own))) {
+                pw.println("Injector " + BuildInfo.VERSION + " on thread " + th.getName());
+                ex.printStackTrace(pw);
+            } catch (Exception ignored) {
+            }
+            if (prev != null) prev.uncaughtException(th, ex);
+        });
         run(() -> {
             Shell r = su("id");
             boolean ok = r.code == 0 && r.out.contains("uid=0");
@@ -368,6 +403,25 @@ public class MainActivity extends Activity {
         else if (m.out.contains(d)) log("Injected menu is loaded.");
         else if (m.out.contains(".apk")) log("The menu built into the APK is loaded (not the injected one).");
         else log("Menu loaded from: " + m.out);
+    }
+
+    /** Gathers what's needed to find a crash: Android's crash log, the menu's own log, the files. */
+    void collectCrashInfo(String pkg) {
+        log("Collecting crash info for " + pkg + "…");
+        String apk = apkPath(pkg);
+        String d = apk == null ? "(not installed)" : new File(apk).getParent() + "/lib/arm64";
+        String s = "echo '== device'\n"
+                + "getprop ro.product.model; getprop ro.build.version.release; getprop ro.build.version.sdk\n"
+                + "echo '== injector'; echo " + q(getPackageName() + " " + BuildInfo.VERSION) + "\n"
+                + "echo '== files'; ls -lZ " + q(d) + " 2>&1\n"
+                + "echo '== menu crash log'; tail -c 1500 " + q("/data/data/" + pkg + "/hud/crash.txt") + " 2>&1\n"
+                + "echo '== crash buffer'; logcat -b crash -d -t 400 2>&1 | tail -n 90\n"
+                + "echo '== app log'; logcat -d -t 4000 2>&1 | grep -iE "
+                + q("clashserverlua|scid|linker|UnsatisfiedLink|dlopen|FATAL|SIGSEGV|SIGABRT|Abort message|backtrace|#0[0-9] pc|" + pkg)
+                + " | tail -n 90\n";
+        Shell r = su(s);
+        log("\n" + r.out);
+        log("Done. Tap \"Copy log\" and paste it to me.");
     }
 
     void openGame(String pkg) {
