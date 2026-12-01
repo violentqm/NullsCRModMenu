@@ -7,9 +7,8 @@
 #   android.jar  (android-34 platform)
 #   apksig.jar + SignApk.class (see ../tools/SignApk.java), mod.p12 keystore
 # and the libraries to bundle in $ASSETS:
-#   clashserverlua.so                      menu for nullsroyale.rel.free
-#   clashserverlua_nulls.rel.free.so       menu for nulls.rel.free
-#   libscid_sdk.so                         the mod's arm64 libscid_sdk.so
+#   clashserverlua.so    the patched menu (keeps its files in /data/data/nullsroyale.rel.free/hud)
+#   libscid_sdk.so       the mod's arm64 libscid_sdk.so (Nulls Connect + loads the menu)
 #
 # Usage: SDK=/path/to/sdk ASSETS=/path/to/assets sh build.sh out.apk
 set -e
@@ -33,7 +32,7 @@ with zipfile.ZipFile(res) as zin, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED
     for i in zin.infolist():
         z.writestr(i, zin.read(i.filename))
     z.write(dex, "classes.dex")
-    for name in ("clashserverlua.so", "clashserverlua_nulls.rel.free.so", "libscid_sdk.so"):
+    for name in ("clashserverlua.so", "libscid_sdk.so"):
         z.write(os.path.join(assets, name), "assets/" + name)
 EOF
 

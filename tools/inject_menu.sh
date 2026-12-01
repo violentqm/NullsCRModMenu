@@ -1,5 +1,6 @@
 #!/data/data/com.termux/files/usr/bin/sh
-# Inject (hot-swap) the mod menu into the installed Nulls app on a rooted phone.
+# Inject the mod menu into the installed Nulls Royale app (nullsroyale.rel.free)
+# on a rooted phone.
 #
 # The app looks for native libraries in its install folder
 # (/data/app/.../lib/arm64) before the ones inside the APK, and the game loads
@@ -15,8 +16,12 @@
 set -e
 
 PKG=nullsroyale.rel.free
-URL=https://raw.githubusercontent.com/violentqm/NullsCRModMenu/ccr-ed098926-7icm4g/patched/lib/arm64-v8a/clashserverlua.so
+BASE=https://raw.githubusercontent.com/violentqm/NullsCRModMenu/ccr-ed098926-7icm4g/patched/lib/arm64-v8a
+URL=$BASE/clashserverlua.so
 NAME=clashserverlua.so
+# The normal Nulls Royale app's own libscid_sdk.so doesn't load the menu; the
+# mod's version is the same Nulls Connect library plus that one dependency.
+SCID=libscid_sdk.so
 
 APK=$(su -c "pm path $PKG" | head -n 1 | sed 's/^package://')
 if [ -z "$APK" ]; then
@@ -42,19 +47,21 @@ case "$1" in
         exit 0
         ;;
     remove)
-        su -c "rm -f '$LIBDIR/$NAME'; am force-stop $PKG"
+        su -c "rm -f '$LIBDIR/$NAME'; if [ -f '$LIBDIR/$SCID.orig' ]; then mv -f '$LIBDIR/$SCID.orig' '$LIBDIR/$SCID'; else rm -f '$LIBDIR/$SCID'; fi; am force-stop $PKG"
         echo "Removed. The game will use the menu built into the APK next time it starts."
         exit 0
         ;;
 esac
 
 TMP="${TMPDIR:-$HOME}/$NAME"
+TMPSCID="${TMPDIR:-$HOME}/$SCID"
 if [ -n "$1" ]; then
     cp "$1" "$TMP"
 else
     echo "Downloading the latest menu..."
     curl -fL --retry 3 -o "$TMP" "$URL"
 fi
+curl -fL --retry 3 -o "$TMPSCID" "$BASE/$SCID"
 
 # sanity check: a 64-bit ARM ELF library
 MAGIC=$(od -An -tx1 -N5 "$TMP" | tr -d ' \n')
@@ -67,6 +74,9 @@ su -c "
     set -e
     mkdir -p '$LIBDIR'
     cp '$TMP' '$LIBDIR/$NAME'
+    if [ -f '$LIBDIR/$SCID' ] && [ ! -f '$LIBDIR/$SCID.orig' ]; then cp '$LIBDIR/$SCID' '$LIBDIR/$SCID.orig'; fi
+    cp '$TMPSCID' '$LIBDIR/$SCID'
+    chmod 644 '$LIBDIR/$SCID'
     chown -R system:system '$(dirname "$LIBDIR")'
     chmod 755 '$(dirname "$LIBDIR")' '$LIBDIR'
     chmod 644 '$LIBDIR/$NAME'

@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nullsmod.injector"
-    android:versionCode="2"
-    android:versionName="1.1">
+    android:versionCode="3"
+    android:versionName="1.2">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />
 
     <queries>
-        <package android:name="nulls.rel.free" />
+        <package android:name="nullsroyale.ai.clashserverlua" />
         <package android:name="nullsroyale.rel.free" />
     </queries>
 

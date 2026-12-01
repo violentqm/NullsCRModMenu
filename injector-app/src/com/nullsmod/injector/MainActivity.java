@@ -41,20 +41,20 @@ import java.util.zip.ZipFile;
  * Android looks for an app's native libraries in its install folder
  * (/data/app/.../lib/arm64) before the ones inside its APK. The injector uses
  * root to put the patched menu there:
- *  - nulls.rel.free (normal app): the menu plus the mod's libscid_sdk.so, which
+ *  - nullsroyale.rel.free (normal Nulls Royale): the menu plus the mod's libscid_sdk.so, which
  *    is the normal Nulls Connect library with one extra line that loads the menu.
  *    The original libscid_sdk.so, if the app has one there, is backed up.
- *  - nullsroyale.rel.free (mod APK): just the menu.
+ *  - nullsroyale.ai.clashserverlua (the old mod APK): just the menu.
  * Restart the game to load it.
  */
 public class MainActivity extends Activity {
 
     static final class BuildInfo {
-        static final String VERSION = "1.1";
+        static final String VERSION = "1.2";
     }
 
-    static final String NORMAL_PKG = "nulls.rel.free";
-    static final String MOD_PKG = "nullsroyale.rel.free";
+    static final String NORMAL_PKG = "nullsroyale.rel.free";
+    static final String MOD_PKG = "nullsroyale.ai.clashserverlua";
     /** CRC32 of lib/arm64-v8a/libg.so in the Nulls v16 build the menu was made for. */
     static final long EXPECTED_LIBG_CRC = 0x83a8e87bL;
     static final String RAW =
@@ -137,8 +137,8 @@ public class MainActivity extends Activity {
         col.addView(t);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        normalBtn = button("Nulls\nnulls.rel.free", ACCENT);
-        modBtn = button("Nulls mod\nnullsroyale.rel.free", ACCENT_DARK);
+        normalBtn = button("Nulls Royale\nnullsroyale.rel.free", ACCENT);
+        modBtn = button("Old mod APK\nnullsroyale.ai.clashserverlua", ACCENT_DARK);
         for (Button b : new Button[]{normalBtn, modBtn}) {
             b.setTextSize(13);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(64), 1f);
@@ -332,7 +332,7 @@ public class MainActivity extends Activity {
         }
         try {
             boolean normal = pkg.equals(NORMAL_PKG);
-            File menu = stage(normal ? "clashserverlua_" + NORMAL_PKG + ".so" : MENU);
+            File menu = stage(MENU);
             File scid = normal ? stage(SCID) : null;
             String app = new File(apk).getParent();
             String lib = app + "/lib";
@@ -357,7 +357,9 @@ public class MainActivity extends Activity {
             Shell r = su(s.toString());
             if (r.out.contains("INJECTED")) {
                 log("Done: " + d);
-                log("Open the game, then tap \"Check status\".");
+                log("The game was closed so it loads the menu; reopening it now.");
+                log("When it's fully open, come back and tap \"Check status\".");
+                ui.postDelayed(() -> openGame(pkg), 800);
             } else {
                 log("Failed (" + r.code + "): " + r.out);
             }
@@ -434,7 +436,7 @@ public class MainActivity extends Activity {
     }
 
     void downloadLatest() {
-        for (String name : new String[]{MENU, "clashserverlua_" + NORMAL_PKG + ".so"}) {
+        for (String name : new String[]{MENU}) {
             try {
                 log("Downloading " + name + "…");
                 HttpURLConnection c = (HttpURLConnection) new URL(RAW + name).openConnection();
