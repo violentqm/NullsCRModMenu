@@ -31,6 +31,17 @@ value when one player's elixir ticks at least twice as often as the other's.
 In a normal battle both players tick about equally, so the detected player
 stayed at -1 ("battle: press Me: P0 / P1").
 
+## Injector app (rooted phones)
+
+`release/NullsMenuInjector.apk` is a small Android app (source in `injector-app/`) that injects the menu into an installed Nulls app with root:
+
+- **Nulls** (`nulls.rel.free`, the normal app): installs the menu plus the mod's `libscid_sdk.so`. That file is the normal Nulls Connect library with one extra dependency that loads the menu. Any original `libscid_sdk.so` in that folder is backed up and restored on Remove. The menu build for this package keeps its settings and crash log in `/data/data/nulls.rel.free/hud`.
+- **Nulls mod** (`nullsroyale.rel.free`): installs just the menu.
+- Before injecting, it checks that the installed game is the same Nulls v16 build the menu was made for, by comparing the CRC of `libg.so`. If it differs, it warns you and asks before going ahead.
+- Buttons: **Inject menu**, **Check status** (shows whether the injected menu is the one loaded), **Open game**, **Download latest menu** (fetches the newest menu builds from this branch), **Remove menu**.
+
+Build: `SDK=... ASSETS=... sh injector-app/build.sh out.apk` (see the script header for the tools it needs).
+
 ## Inject on a rooted phone (no reinstall)
 
 Android looks for an app's native libraries in its install folder (`/data/app/.../lib/arm64`) before the ones inside the APK, and the game loads the menu by name. `tools/inject_menu.sh` uses root to put the patched menu there, so menu updates are a ~1 MB download plus a game restart instead of an 800 MB reinstall. It works with any Nulls v16 install, including the original APK.
@@ -51,6 +62,8 @@ Reinstalling or updating the app clears the injected file; run the script again 
 
 - `patched/lib/arm64-v8a/clashserverlua.so`: the patched menu library.
 - `tools/patch_menu.py`: applies the patch to the original library. It checks the original instructions first.
+- `patched/lib/arm64-v8a/clashserverlua_nulls.rel.free.so`: the same menu built for the normal `nulls.rel.free` app.
+- `injector-app/`, `release/NullsMenuInjector.apk`: the injector app.
 - `tools/inject_menu.sh`: injects the patched menu into the installed app on a rooted phone.
 - `tools/replace_stored_entry.py`: swaps the library inside the APK in place.
 - `tools/SignApk.java`, `tools/VerifyApk.java`: v1/v2/v3 signing and verification using Google's `apksig`.

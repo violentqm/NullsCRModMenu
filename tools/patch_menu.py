@@ -49,7 +49,9 @@ Changes
      the 19 on/off toggle buttons recoloured (white-tint off, violet on,
      soft violet outline instead of gold).
 
-Usage: patch_menu.py <in.so> <out.so>
+Usage: patch_menu.py <in.so> <out.so> [--package nulls.rel.free]
+  --package  build the menu for another app package (default nullsroyale.rel.free);
+             changes where it keeps settings and its crash log
 Requires: pip install keystone-engine capstone
 """
 import hashlib, sys
@@ -786,7 +788,25 @@ def dis1(buf, addr):
     i = next(cs.disasm(buf[addr:addr+4], addr))
     return f"{i.mnemonic} {i.op_str}"
 
-def main(src, dst):
+# The menu keeps its settings and crash log in /data/data/<package>/hud. The
+# folder name is stored XOR-scrambled (key (i*31 + 0x7d) & 0xff, 0x23 bytes)
+# at 0x21654. Re-scramble it to build the menu for another package.
+HUD_DIR_ADDR = 0x21654
+HUD_DIR_LEN  = 0x23
+DEFAULT_PACKAGE = "nullsroyale.rel.free"
+
+def set_package(buf, package):
+    old = bytes(buf[HUD_DIR_ADDR + i] ^ ((i * 31 + 0x7D) & 0xFF) for i in range(HUD_DIR_LEN))
+    assert old == b"/data/data/nullsroyale.rel.free/hud", old
+    new = f"/data/data/{package}/hud".encode()
+    assert len(new) <= HUD_DIR_LEN, f"package name too long: {package}"
+    new = new.ljust(HUD_DIR_LEN, b"\0")
+    for i, ch in enumerate(new):
+        buf[HUD_DIR_ADDR + i] = ch ^ ((i * 31 + 0x7D) & 0xFF)
+
+def main(src, dst, package=DEFAULT_PACKAGE):
+    global CRASH_STRS
+    CRASH_STRS = [f"/data/data/{package}/hud/crash.txt".encode() + b"\0"] + CRASH_STRS[1:]
     buf = bytearray(open(src, "rb").read())
     for a, want in EXPECT.items():
         got = dis1(buf, a)
@@ -959,10 +979,18 @@ lb_out:
         for i in cs.disasm(code, a):
             print(f"  {i.address:x}: {i.mnemonic} {i.op_str}")
         print()
+    if package != DEFAULT_PACKAGE:
+        set_package(buf, package)
     open(dst, "wb").write(buf)
     print("sha256", hashlib.sha256(buf).hexdigest(), dst)
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    args = sys.argv[1:]
+    package = DEFAULT_PACKAGE
+    if "--package" in args:
+        i = args.index("--package")
+        package = args[i + 1]
+        del args[i:i + 2]
+    if len(args) != 2:
         sys.exit(__doc__)
-    main(sys.argv[1], sys.argv[2])
+    main(args[0], args[1], package)
