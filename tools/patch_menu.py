@@ -103,6 +103,17 @@ LASTSWAP    = 0x121F08  # steady_clock ns of last swap on the remembered surface
 PANIC_FLAGS = 0xC11EF   # NoTitleBar|NoResize|NoMove|NoScrollbar|NoCollapse|AlwaysAutoResize|NoBackground|NoSavedSettings|NoFocusOnAppearing|NoNav
 COL_PANIC_ON = 0x4D5A5AE6  # reddish, alpha 0.30
 ALPHA_PUSHED = 0x121F02 # menu Alpha=0 pushed this frame (popped after End)
+MENU_OPEN   = 0x121F03  # menu shown (toggled by the Menu button; starts hidden)
+COL_OPEN    = 0x66E6E6E6  # Menu button while the menu is open (alpha 0.40)
+BTN_H       = 0x3FE66666  # button height = 1.8 * FontSize
+MENU_W      = 0x40266666  # Menu button width = 2.6 * height
+PANIC_DX    = 0x40366666  # panic button sits 2.85 * height left of the corner
+PANIC_LEFT  = 0x40766666  # its left edge: 3.85 * height left of the corner
+CTRL_RECT   = 0x121F10  # x0,y0,x1,y1 of the buttons, read by the touch hook
+TOUCH_A     = 0x42730   # touch hook #1: "adrp x8, #0x109000" before the menu-rect test
+TOUCH_A_HIT = 0x42990   # -> swallow the touch (game doesn't get it)
+TOUCH_B     = 0x42B2C   # touch hook #2: "adrp x9, #0x109000" before the menu-rect test
+TOUCH_B_HIT = 0x42C6C
 END_CALL    = 0x4B264   # bl ImGui::End for the menu window
 SCALE_CALL  = 0x40E1C   # bl ImGuiStyle::ScaleAllSizes after the menu's style setup
 F_SCALE     = 0x6A6AC   # ImGuiStyle::ScaleAllSizes(this, float)
@@ -224,66 +235,34 @@ WRAP_SRC = f"""
     mov  x19, x0
     mov  x20, x1
     mov  w21, w2
-    adrp x22, {COLLAPSED & ~0xFFF:#x}
+    adrp x22, {PANIC & ~0xFFF:#x}
     ldrb w8, [x22, #{PANIC & 0xFFF:#x}]
+    ldrb w9, [x22, #{MENU_OPEN & 0xFFF:#x}]
+    eor  w9, w9, #1
+    orr  w8, w8, w9              // hidden = panic || !open
     strb w8, [x22, #{ALPHA_PUSHED & 0xFFF:#x}]
-    cbz  w8, nopanic
-    mov  w0, #1                  // panic: fold the menu,
+    cbz  w8, visible
+    mov  w0, #1                  // hidden: fold it,
     mov  w1, #1                  // ImGuiCond_Always
     bl   {F_SETNXTCOL:#x}
-    movi d0, #0                  // draw it fully transparent
+    movi d0, #0                  // draw nothing,
     mov  w0, #0                  // ImGuiStyleVar_Alpha
     bl   {F_PUSHVAR1:#x}
     {movw("w8", MENU_NOINPUT)}
-    orr  w21, w21, w8            // and let touches pass through
-nopanic:
-    ldrb w8, [x22, #{COLLAPSED & 0xFFF:#x}]
-    cbz  w8, plain
-    mov  w0, #12                 // ImGuiCol_TitleBgCollapsed
-    {movw("w1", COL_BG)}
-    bl   {F_PUSHCOL:#x}
-    mov  w0, #11                 // ImGuiCol_TitleBgActive
-    {movw("w1", COL_BG)}
-    bl   {F_PUSHCOL:#x}
-    mov  w0, #0                  // ImGuiCol_Text
-    {movw("w1", COL_TEXT)}
-    bl   {F_PUSHCOL:#x}
-    mov  w0, #5                  // ImGuiCol_Border
-    {movw("w1", COL_BORDER)}
-    bl   {F_PUSHCOL:#x}
-    adrp x0, {{LABEL_PAGE}}
-    add  x0, x0, {{LABEL_OFF}}
-    mov  x1, x20
-    mov  w2, w21
-    bl   {F_BEGIN:#x}
-    mov  w19, w0
-    mov  w0, #4
-    bl   {F_POPCOL:#x}
-    b    after
-plain:
+    orr  w21, w21, w8            // and let touches through
+    b    go
+visible:
+    mov  w0, #0                  // shown: always expanded
+    mov  w1, #1
+    bl   {F_SETNXTCOL:#x}
+    orr  w21, w21, #0x20         // ImGuiWindowFlags_NoCollapse
+go:
     mov  x0, x19
     mov  x1, x20
     mov  w2, w21
     bl   {F_BEGIN:#x}
     mov  w19, w0
-after:
-    bl   {CAVE_B:#x}             // panic button next to the toggle
-    eor  w8, w19, #1
-    and  w8, w8, #1
-    strb w8, [x22, #{COLLAPSED & 0xFFF:#x}]
-    tbnz w19, #0, done           // open -> leave size to auto-resize
-    bl   {F_GETIO:#x}
-    ldp  s0, s1, [x0, #8]        // DisplaySize
-    fminnm s0, s0, s1
-    {movw("w8", WIDTH_FRAC)}
-    fmov s1, w8
-    fmul s0, s0, s1
-    str  s0, [sp, #0x30]
-    str  wzr, [sp, #0x34]
-    add  x0, sp, #0x30
-    mov  w1, #0
-    bl   {F_SETWSIZE:#x}
-done:
+    bl   {CAVE_B:#x}             // Menu + panic buttons, bottom-right
     mov  w0, w19
     ldp  x21, x22, [sp, #0x20]
     ldp  x19, x20, [sp, #0x10]
@@ -406,95 +385,182 @@ wp_out:
 """
 
 CAVE_B_SRC = f"""
-    stp  x29, x30, [sp, #-0x60]!
+    stp  x29, x30, [sp, #-0x80]!
     mov  x29, sp
     stp  x19, x20, [sp, #0x10]
-    stp  d8, d9, [sp, #0x20]
-    stp  d10, d11, [sp, #0x30]
+    stp  x21, x22, [sp, #0x20]
+    stp  d8, d9, [sp, #0x30]
+    stp  d10, d11, [sp, #0x40]
     fmov s0, #1.0
-    mov  w0, #0                 // ImGuiStyleVar_Alpha = 1 for the button
+    mov  w0, #0                  // Alpha = 1 (menu may be pushing 0)
     bl   {F_PUSHVAR1:#x}
-    adrp x8, {0x11B000:#x}
-    ldr  x8, [x8, #0xc88]       // GImGui
-    ldr  x19, [x8, #0x13a8]     // CurrentWindow (the menu)
-    ldr  s8, [x8, #0x10c0]      // FontSize
-    {movw("w9", 0x3FCCCCCD)}
-    fmov s1, w9
-    fmul s8, s8, s1             // h = 1.6 * FontSize
-    ldp  s9, s10, [x19, #0x28]  // menu Pos
-    ldr  s11, [x19, #0x30]      // menu Size.x
-    ldr  s3, [x8, #0x10]        // io.DisplaySize.x
-    fmov s0, #0.25
-    fmul s0, s8, s0             // gap
-    fadd s1, s9, s11
-    fadd s1, s1, s0             // right of the toggle
-    fadd s4, s1, s8
-    fcmp s4, s3
-    b.le pos_ok
-    fsub s1, s9, s8
-    fsub s1, s1, s0             // no room: left of it
-    movi d4, #0
-    fmaxnm s1, s1, s4
-pos_ok:
-    stp  s1, s10, [sp, #0x40]
-    str  xzr, [sp, #0x48]       // pivot / zero padding
-    add  x0, sp, #0x40
-    mov  w1, #1                 // ImGuiCond_Always
-    add  x2, sp, #0x48
-    bl   {F_SETNXTPOS:#x}
-    mov  w0, #2                 // ImGuiStyleVar_WindowPadding
-    add  x1, sp, #0x48
+    str  xzr, [sp, #0x68]
+    mov  w0, #2                  // WindowPadding = 0,0
+    add  x1, sp, #0x68
     bl   {F_PUSHVAR2:#x}
-    adrp x0, {{PNAME_PAGE}}
-    add  x0, x0, {{PNAME_OFF}}
+    adrp x8, {0x11B000:#x}
+    ldr  x8, [x8, #0xc88]        // GImGui
+    ldr  s8, [x8, #0x10c0]       // FontSize
+    {movw("w9", BTN_H)}
+    fmov s1, w9
+    fmul s8, s8, s1              // h
+    ldp  s9, s10, [x8, #0x10]    // io.DisplaySize
+    fmov s0, #0.5
+    fmul s11, s8, s0             // margin
+    fsub s9, s9, s11
+    fsub s10, s10, s11           // bottom-right anchor
+    fmov s0, #1.0
+    stp  s0, s0, [sp, #0x58]     // pivot (1,1)
+    adrp x22, {PANIC & ~0xFFF:#x}
+    ldrb w20, [x22, #{PANIC & 0xFFF:#x}]
+    fmov s0, #0.25
+    fmul s4, s8, s0              // slack
+    {movw("w9", PANIC_LEFT)}
+    fmov s0, w9
+    fmul s0, s8, s0
+    fsub s0, s9, s0
+    fsub s0, s0, s4              // x0
+    fsub s1, s10, s8
+    fsub s1, s1, s4              // y0
+    fadd s3, s10, s4             // y1
+    fadd s2, s9, s4              // x1
+    cbz  w20, r_ok
+    {movw("w9", PANIC_DX)}
+    fmov s5, w9
+    fmul s5, s8, s5
+    fsub s2, s9, s5
+    fadd s2, s2, s4              // panic: only the panic button
+r_ok:
+    adrp x9, {CTRL_RECT & ~0xFFF:#x}
+    add  x9, x9, #{CTRL_RECT & 0xFFF:#x}
+    stp  s0, s1, [x9]
+    stp  s2, s3, [x9, #8]
+    cbnz w20, panic_btn          // panic: no Menu button
+
+    stp  s9, s10, [sp, #0x50]
+    add  x0, sp, #0x50
+    mov  w1, #1
+    add  x2, sp, #0x58
+    bl   {F_SETNXTPOS:#x}
+    adrp x0, {{S0_PAGE}}
+    add  x0, x0, {{S0_OFF}}
+    mov  x1, xzr
+    {movw("w2", PANIC_FLAGS)}
+    bl   {F_BEGIN:#x}
+    cbz  w0, mt_end
+    ldrb w9, [x22, #{MENU_OPEN & 0xFFF:#x}]
+    {movw("w19", COL_BG)}
+    cbz  w9, mt_col
+    {movw("w19", COL_OPEN)}
+mt_col:
+    mov  w0, #21
+    mov  w1, w19
+    bl   {F_PUSHCOL:#x}
+    mov  w0, #22
+    mov  w1, w19
+    bl   {F_PUSHCOL:#x}
+    mov  w0, #23
+    mov  w1, w19
+    bl   {F_PUSHCOL:#x}
+    mov  w0, #0
+    {movw("w1", COL_TEXT)}
+    bl   {F_PUSHCOL:#x}
+    {movw("w9", MENU_W)}
+    fmov s0, w9
+    fmul s0, s8, s0
+    stp  s0, s8, [sp, #0x60]
+    adrp x0, {{S1_PAGE}}
+    add  x0, x0, {{S1_OFF}}
+    add  x1, sp, #0x60
+    mov  w2, #0
+    bl   {F_BUTTONEX:#x}
+    mov  w21, w0
+    mov  w0, #4
+    bl   {F_POPCOL:#x}
+    tbz  w21, #0, mt_end
+    ldrb w9, [x22, #{MENU_OPEN & 0xFFF:#x}]
+    eor  w9, w9, #1
+    strb w9, [x22, #{MENU_OPEN & 0xFFF:#x}]
+mt_end:
+    bl   {F_END:#x}
+
+panic_btn:
+    {movw("w9", PANIC_DX)}
+    fmov s0, w9
+    fmul s0, s8, s0
+    fsub s0, s9, s0              // left of the Menu button
+    stp  s0, s10, [sp, #0x50]
+    add  x0, sp, #0x50
+    mov  w1, #1
+    add  x2, sp, #0x58
+    bl   {F_SETNXTPOS:#x}
+    adrp x0, {{S2_PAGE}}
+    add  x0, x0, {{S2_OFF}}
     mov  x1, xzr
     {movw("w2", PANIC_FLAGS)}
     bl   {F_BEGIN:#x}
     cbz  w0, pb_end
-    adrp x9, {H(PANIC)}
-    ldrb w9, [x9, {L(PANIC)}]
     {movw("w19", COL_BG)}
-    cbz  w9, col_ok
+    cbz  w20, pb_col
     {movw("w19", COL_PANIC_ON)}
-col_ok:
-    mov  w0, #21                // Button
+pb_col:
+    mov  w0, #21
     mov  w1, w19
     bl   {F_PUSHCOL:#x}
-    mov  w0, #22                // ButtonHovered
+    mov  w0, #22
     mov  w1, w19
     bl   {F_PUSHCOL:#x}
-    mov  w0, #23                // ButtonActive
+    mov  w0, #23
     mov  w1, w19
     bl   {F_PUSHCOL:#x}
-    mov  w0, #0                 // Text
+    mov  w0, #0
     {movw("w1", COL_TEXT)}
     bl   {F_PUSHCOL:#x}
-    stp  s8, s8, [sp, #0x50]
-    adrp x0, {{PLABEL_PAGE}}
-    add  x0, x0, {{PLABEL_OFF}}
-    add  x1, sp, #0x50
+    stp  s8, s8, [sp, #0x60]
+    adrp x0, {{S3_PAGE}}
+    add  x0, x0, {{S3_OFF}}
+    add  x1, sp, #0x60
     mov  w2, #0
     bl   {F_BUTTONEX:#x}
-    mov  w20, w0
+    mov  w21, w0
     mov  w0, #4
     bl   {F_POPCOL:#x}
-    tbz  w20, #0, pb_end
-    adrp x9, {H(PANIC)}
-    ldrb w10, [x9, {L(PANIC)}]
-    eor  w10, w10, #1
-    strb w10, [x9, {L(PANIC)}]
+    tbz  w21, #0, pb_end
+    ldrb w9, [x22, #{PANIC & 0xFFF:#x}]
+    eor  w9, w9, #1
+    strb w9, [x22, #{PANIC & 0xFFF:#x}]
 pb_end:
     bl   {F_END:#x}
-    mov  w0, #2                 // WindowPadding, Alpha
+    mov  w0, #2                  // WindowPadding, Alpha
     bl   {F_POPVAR:#x}
-    ldp  d10, d11, [sp, #0x30]
-    ldp  d8, d9, [sp, #0x20]
+    ldp  d10, d11, [sp, #0x40]
+    ldp  d8, d9, [sp, #0x30]
+    ldp  x21, x22, [sp, #0x20]
     ldp  x19, x20, [sp, #0x10]
-    ldp  x29, x30, [sp], #0x60
+    ldp  x29, x30, [sp], #0x80
     ret
 """
-PNAME  = b"##panic\0"
-PLABEL = b"P##panicbtn\0"
+def touch_src(reg, hit, back):
+    # x = s9, y = s8; only {reg} and s0 are touched
+    r = CTRL_RECT
+    chk = []
+    for off, cond in ((0, "b.lt"), (8, "b.hi")):
+        chk.append(f"ldr s0, [{reg}, #{off:#x}]\n    fcmp s9, s0\n    {cond} miss")
+    for off, cond in ((4, "b.lt"), (12, "b.hi")):
+        chk.append(f"ldr s0, [{reg}, #{off:#x}]\n    fcmp s8, s0\n    {cond} miss")
+    body = "\n    ".join(chk)
+    return f"""
+    adrp {reg}, {r & ~0xFFF:#x}
+    add  {reg}, {reg}, #{r & 0xFFF:#x}
+    {body}
+    b    {hit:#x}
+miss:
+    adrp {reg}, {0x109000:#x}
+    b    {back:#x}
+"""
+
+CTRL_STRS = [b"##menutoggle\0", b"Menu##menutgl\0", b"##panic\0", b"P##panicbtn\0"]
+
 
 def dis1(buf, addr):
     i = next(cs.disasm(buf[addr:addr+4], addr))
@@ -517,12 +583,10 @@ def main(src, dst):
         for k, v in kw.items():
             src = src.replace("{%s_PAGE}" % k, H(v)).replace("{%s_OFF}" % k, L(v))
         return src
-    n = len(asm(fill(WRAP_SRC, LABEL=BEGIN_WRAP), BEGIN_WRAP))
-    label = BEGIN_WRAP + n
-    wrap = asm(fill(WRAP_SRC, LABEL=label), BEGIN_WRAP)
-    assert len(wrap) == n
+    wrap = asm(WRAP_SRC, BEGIN_WRAP)
     patches.append((BEGIN_WRAP, wrap))
-    buf[label:label+len(LABEL)] = LABEL
+    label = BEGIN_WRAP + len(wrap)
+    LABEL = b""
     c = (label + len(LABEL) + 15) & ~15
     endw = asm(END_SRC, c)
     patches.append((c, endw))
@@ -578,17 +642,26 @@ def main(src, dst):
     patches.append((SHUT_CALL,   asm(f"bl {chunks['glfix']:#x}", SHUT_CALL)))
     patches.append((RENDER_CALL, asm(f"bl {chunks['wipe']:#x}", RENDER_CALL)))
 
-    def cave_b_src(pn, pl):
-        return (CAVE_B_SRC.replace("{PNAME_PAGE}", H(pn)).replace("{PNAME_OFF}", L(pn))
-                          .replace("{PLABEL_PAGE}", H(pl)).replace("{PLABEL_OFF}", L(pl)))
-    n = len(asm(cave_b_src(CAVE_B, CAVE_B), CAVE_B))
-    pname, plabel = CAVE_B + n, CAVE_B + n + len(PNAME)
-    cave_b = asm(cave_b_src(pname, plabel), CAVE_B)
-    assert len(cave_b) == n
-    assert plabel + len(PLABEL) <= CAVE_C_END, hex(plabel + len(PLABEL))
+    def cave_b_src(addrs):
+        return fill(CAVE_B_SRC, **{f"S{i}": v for i, v in enumerate(addrs)})
+    n = len(asm(cave_b_src([CAVE_B] * len(CTRL_STRS)), CAVE_B))
+    addrs, p = [], CAVE_B + n
+    for t in CTRL_STRS:
+        addrs.append(p); p += len(t)
+    cave_b = asm(cave_b_src(addrs), CAVE_B)
+    assert len(cave_b) == n and p <= CAVE_C_END
     patches.append((CAVE_B, cave_b))
-    buf[pname:pname+len(PNAME)] = PNAME
-    buf[plabel:plabel+len(PLABEL)] = PLABEL
+    for a_, t in zip(addrs, CTRL_STRS):
+        buf[a_:a_+len(t)] = t
+    # touches on the buttons go to the menu only, not the game
+    p = (p + 15) & ~15
+    for site, reg, hit in ((TOUCH_A, "x8", TOUCH_A_HIT), (TOUCH_B, "x9", TOUCH_B_HIT)):
+        assert dis1(buf, site) == f"adrp {reg}, #0x109000", dis1(buf, site)
+        code = asm(touch_src(reg, hit, site + 4), p)
+        patches.append((p, code))
+        patches.append((site, asm(f"b {p:#x}", site)))
+        p += len(code)
+    assert p <= CAVE_C_END
     for a, code in patches:
         buf[a:a+len(code)] = code
         for i in cs.disasm(code, a):

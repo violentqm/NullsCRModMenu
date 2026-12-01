@@ -1,4 +1,6 @@
-# Patched APK (download)
+# Patched APK (download), previous build
+
+> This is the first build. The current build (separate bottom-right Menu and panic buttons) was sent directly in chat. Build it yourself from `patched/lib/arm64-v8a/clashserverlua.so` using the main README.
 
 `Nulls_v16_ModMenu_patched.apk` is split into 9 parts, because GitHub doesn't accept files over 100 MB. Download every `.part00`–`.part08` file into one folder, then join them:
 
