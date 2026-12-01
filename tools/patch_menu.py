@@ -91,6 +91,17 @@ AUTO_SAMPLES  = 60
 ELIXIR_HOOK_TAG = 0x66CC4   # "adrp x8, #0x11b000" right after the original call
 
 # Preview / deck viewer (HUD at 0x563A4..0x57DC0) colours -> menu theme
+# On-screen crash report: on the first frame, read the menu's own crash log
+# (written by its signal handler) and, if there is one, show it in a small
+# panel at the top-left until "Hide" is tapped. Hide also empties the file so
+# it only comes back after a new crash.
+CRASH_STATE = 0x121F04  # 0 = not loaded, 1 = showing, 2 = nothing to show
+CRASH_BUF   = 0x10BBFC  # the menu's own LAST CRASH buffer (0x383 bytes)
+CRASH_PATH  = b"/data/data/nullsroyale.rel.free/hud/crash.txt\0"
+F_FOPEN, F_FSEEK, F_FTELL, F_FREAD, F_FCLOSE = 0xF5CD0, 0xF5E40, 0xF5E50, 0xF5E60, 0xF5D10
+F_TEXT      = 0xC77C4   # ImGui::Text(fmt, ...)
+CRASH_FLAGS = 0xC1167   # NoTitleBar|NoResize|NoMove|NoCollapse|AlwaysAutoResize|NoSavedSettings|NoFocusOnAppearing|NoNav
+
 HUD_RANGE = (0x563A4, 0x57DC0)
 HUD_COLORS = {
     0xE81E100C: 0xED17110F,  # panel background
@@ -613,6 +624,7 @@ pb_col:
     strb w9, [x22, #{PANIC & 0xFFF:#x}]
 pb_end:
     bl   {F_END:#x}
+    bl   {{CRASH_UI}}               // crash report panel (if any)
     mov  w0, #2                  // WindowPadding, Alpha
     bl   {F_POPVAR:#x}
     ldp  d10, d11, [sp, #0x40]
@@ -639,6 +651,114 @@ def touch_src(reg, hit, back):
 miss:
     adrp {reg}, {0x109000:#x}
     b    {back:#x}
+"""
+
+CRASH_STRS = [CRASH_PATH, b"rb\0", b"wb\0", b"##lastcrash\0",
+              b"Last crash - screenshot this and send it:\0", b"%s\0", b"Hide##crash\0"]
+
+CRASH_SRC = f"""
+    stp  x29, x30, [sp, #-0x50]!
+    mov  x29, sp
+    stp  x19, x20, [sp, #0x10]
+    str  d8, [sp, #0x20]
+    adrp x19, {CRASH_STATE & ~0xFFF:#x}
+    ldrb w8, [x19, #{CRASH_STATE & 0xFFF:#x}]
+    cmp  w8, #2
+    b.eq cr_out
+    cbnz w8, cr_show
+    adrp x0, {{C0_PAGE}}
+    add  x0, x0, {{C0_OFF}}
+    adrp x1, {{C1_PAGE}}
+    add  x1, x1, {{C1_OFF}}
+    bl   {F_FOPEN:#x}
+    cbz  x0, cr_none
+    mov  x20, x0
+    mov  x1, xzr
+    mov  w2, #2                  // SEEK_END
+    bl   {F_FSEEK:#x}
+    mov  x0, x20
+    bl   {F_FTELL:#x}
+    subs x1, x0, #0x352
+    csel x1, x1, xzr, gt         // last 0x352 bytes
+    mov  x0, x20
+    mov  w2, #0
+    bl   {F_FSEEK:#x}
+    adrp x0, {CRASH_BUF & ~0xFFF:#x}
+    add  x0, x0, #{CRASH_BUF & 0xFFF:#x}
+    mov  x1, #1
+    mov  x2, #0x382
+    mov  x3, x20
+    bl   {F_FREAD:#x}
+    adrp x8, {CRASH_BUF & ~0xFFF:#x}
+    add  x8, x8, #{CRASH_BUF & 0xFFF:#x}
+    strb wzr, [x8, x0]
+    mov  x0, x20
+    bl   {F_FCLOSE:#x}
+    adrp x8, {CRASH_BUF & ~0xFFF:#x}
+    ldrb w9, [x8, #{CRASH_BUF & 0xFFF:#x}]
+    cbz  w9, cr_none
+    mov  w9, #1
+    strb w9, [x19, #{CRASH_STATE & 0xFFF:#x}]
+    b    cr_show
+cr_none:
+    mov  w9, #2
+    strb w9, [x19, #{CRASH_STATE & 0xFFF:#x}]
+    b    cr_out
+cr_show:
+    adrp x8, {0x11B000:#x}
+    ldr  x8, [x8, #0xc88]
+    ldr  s8, [x8, #0x10c0]       // FontSize
+    fmov s0, #0.5
+    fmul s8, s8, s0
+    stp  s8, s8, [sp, #0x30]     // pos
+    str  xzr, [sp, #0x38]        // pivot
+    add  x0, sp, #0x30
+    mov  w1, #1
+    add  x2, sp, #0x38
+    bl   {F_SETNXTPOS:#x}
+    stp  s8, s8, [sp, #0x40]
+    mov  w0, #2                  // WindowPadding
+    add  x1, sp, #0x40
+    bl   {F_PUSHVAR2:#x}
+    adrp x0, {{C3_PAGE}}
+    add  x0, x0, {{C3_OFF}}
+    mov  x1, xzr
+    {movw("w2", CRASH_FLAGS)}
+    bl   {F_BEGIN:#x}
+    cbz  w0, cr_end
+    adrp x0, {{C4_PAGE}}
+    add  x0, x0, {{C4_OFF}}
+    bl   {F_TEXT:#x}
+    adrp x0, {{C5_PAGE}}
+    add  x0, x0, {{C5_OFF}}
+    adrp x1, {CRASH_BUF & ~0xFFF:#x}
+    add  x1, x1, #{CRASH_BUF & 0xFFF:#x}
+    bl   {F_TEXT:#x}
+    str  xzr, [sp, #0x48]        // auto size
+    adrp x0, {{C6_PAGE}}
+    add  x0, x0, {{C6_OFF}}
+    add  x1, sp, #0x48
+    mov  w2, #0
+    bl   {F_BUTTONEX:#x}
+    tbz  w0, #0, cr_end
+    mov  w9, #2                  // hide, and empty the log
+    strb w9, [x19, #{CRASH_STATE & 0xFFF:#x}]
+    adrp x0, {{C0_PAGE}}
+    add  x0, x0, {{C0_OFF}}
+    adrp x1, {{C2_PAGE}}
+    add  x1, x1, {{C2_OFF}}
+    bl   {F_FOPEN:#x}
+    cbz  x0, cr_end
+    bl   {F_FCLOSE:#x}
+cr_end:
+    bl   {F_END:#x}
+    mov  w0, #1
+    bl   {F_POPVAR:#x}
+cr_out:
+    ldr  d8, [sp, #0x20]
+    ldp  x19, x20, [sp, #0x10]
+    ldp  x29, x30, [sp], #0x50
+    ret
 """
 
 CTRL_STRS = [b"##menutoggle\0", b"Menu##menutgl\0", b"##panic\0", b"P##panicbtn\0"]
@@ -734,8 +854,10 @@ def main(src, dst):
     patches.append((SHUT_CALL,   asm(f"bl {chunks['glfix']:#x}", SHUT_CALL)))
     patches.append((RENDER_CALL, asm(f"bl {chunks['wipe']:#x}", RENDER_CALL)))
 
+    # crash panel goes right after the elixir-hook fix (placed later); reserve its address first
+    CRASH_UI = 0x94800
     def cave_b_src(addrs):
-        return fill(CAVE_B_SRC, **{f"S{i}": v for i, v in enumerate(addrs)})
+        return fill(CAVE_B_SRC, **{f"S{i}": v for i, v in enumerate(addrs)}).replace("{CRASH_UI}", f"{CRASH_UI:#x}")
     n = len(asm(cave_b_src([CAVE_B] * len(CTRL_STRS)), CAVE_B))
     addrs, p = [], CAVE_B + n
     for t in CTRL_STRS:
@@ -762,7 +884,19 @@ def main(src, dst):
     patches.append((p, code))
     patches.append((ELIXIR_HOOK_TAG, asm(f"b {p:#x}", ELIXIR_HOOK_TAG)))
     p += len(code)
-    assert p <= CAVE_C_END
+    assert p <= CRASH_UI, hex(p)
+
+    def crash_src(addrs):
+        return fill(CRASH_SRC, **{f"C{i}": v for i, v in enumerate(addrs)})
+    n = len(asm(crash_src([CRASH_UI] * len(CRASH_STRS)), CRASH_UI))
+    addrs, q = [], CRASH_UI + n
+    for t in CRASH_STRS:
+        addrs.append(q); q += len(t)
+    code = asm(crash_src(addrs), CRASH_UI)
+    assert len(code) == n and q <= CAVE_C_END
+    patches.append((CRASH_UI, code))
+    for a_, t in zip(addrs, CRASH_STRS):
+        buf[a_:a_+len(t)] = t
     for a, code in patches:
         buf[a:a+len(code)] = code
         for i in cs.disasm(code, a):
