@@ -73,7 +73,15 @@ DETECT_HOOK = 0x468D4   # entry of the old P0/P1 heuristic (auto mode, unresolve
 # entering a battle (it most likely picks the wrong side, e.g. from a stale
 # loading-screen camera, and the menu then hooks the wrong player's data).
 # Setting Me: P0 / P1 by hand is unaffected.
-ENABLE_CAMERA_AUTO_ME = False
+ENABLE_CAMERA_AUTO_ME = True
+# v1 picked a side from the first camera sample of a battle, which can still be
+# the loading screen's camera, and crashed on entering battles. Now: wait 2 s
+# into the battle, use only camera samples captured during it, collect 60 new
+# samples and decide only if >= 90 % agree (otherwise start over). Until then
+# Auto stays unresolved, exactly like the original menu.
+AUTO_STATE  = 0x121F20  # +0 battle id, +8 battle start ms, +0x10 pos/neg counts, +0x18 last camera ms
+AUTO_DELAY_MS = 2000
+AUTO_SAMPLES  = 60
 CAVE        = 0x47910   # dead code after SKIP_FROM, reused for new detection
 FMT_TAIL    = 0x45EE4   # stores w3 -> detected player (0x108f80), x4 = suffix
 EMPTY_STR   = 0xF8F4    # ""
@@ -207,25 +215,70 @@ EXPECT = {
 }
 
 CAVE_SRC = f"""
-    adrp x9, {0x10C000:#x}
-    ldr  x10, [x9, #0x230]      // camera capture time (ms)
-    cbz  x10, fallback
-    adrp x11, {0x109000:#x}
-    ldr  x11, [x11, #0x5a8]     // last battle elixir tick (ms)
-    cbz  x11, fallback
-    subs x11, x11, x10
-    cneg x11, x11, mi
-    cmp  x11, #0x7d0            // both within 2 s -> camera belongs to this battle
-    b.ge fallback
-    ldr  s0, [x9, #0x238]       // camera m0 (x scale)
+    adrp x9, {AUTO_STATE & ~0xFFF:#x}
+    add  x9, x9, #{AUTO_STATE & 0xFFF:#x}
+    adrp x10, {0x10C000:#x}
+    ldr  x11, [x10, #0x6d0]      // battle id
+    adrp x13, {0x109000:#x}
+    ldr  x13, [x13, #0x5a8]      // last battle elixir tick (ms)
+    cbz  x13, fallback
+    ldr  x12, [x9]
+    cmp  x11, x12
+    b.eq same
+    str  x11, [x9]               // new battle: reset
+    str  x13, [x9, #8]
+    str  xzr, [x9, #0x10]
+    str  xzr, [x9, #0x18]
+    b    fallback
+same:
+    ldr  x12, [x9, #8]           // battle start
+    ldr  x14, [x10, #0x230]      // camera capture time
+    cbz  x14, fallback
+    ldr  x15, [x9, #0x18]
+    cmp  x14, x15
+    b.eq fallback                // no new camera sample
+    str  x14, [x9, #0x18]
+    sub  x15, x14, x12
+    cmp  x15, #{AUTO_DELAY_MS}
+    b.lt fallback                // captured too early (loading screen)
+    subs x15, x13, x14
+    cneg x15, x15, mi
+    cmp  x15, #{AUTO_DELAY_MS}
+    b.ge fallback                // camera not live
+    ldr  s0, [x10, #0x238]       // camera m0
     fcmp s0, #0.0
     b.eq fallback
-    cset w3, gt                 // m0 > 0 -> P1, m0 < 0 -> P0
+    cset w17, gt
+    ldp  w15, w16, [x9, #0x10]
+    add  w15, w15, w17
+    eor  w17, w17, #1
+    add  w16, w16, w17
+    stp  w15, w16, [x9, #0x10]
+    add  w17, w15, w16
+    cmp  w17, #{AUTO_SAMPLES}
+    b.lt fallback
+    mov  w12, #9
+    mul  w12, w17, w12           // 90 % of samples, x10
+    mov  w14, #10
+    mul  w11, w15, w14
+    cmp  w11, w12
+    b.ge pick1
+    mul  w11, w16, w14
+    cmp  w11, w12
+    b.ge pick0
+    str  xzr, [x9, #0x10]        // no clear answer: sample again
+    b    fallback
+pick1:
+    mov  w3, #1                  // m0 > 0 -> P1
+    b    pick
+pick0:
+    mov  w3, #0                  // m0 < 0 -> P0
+pick:
     adrp x4, {EMPTY_STR & ~0xFFF:#x}
     add  x4, x4, #{EMPTY_STR & 0xFFF:#x}
     b    {FMT_TAIL:#x}
 fallback:
-    cmp  w20, #2                // original instruction
+    cmp  w20, #2                 // original instruction
     b    {DETECT_HOOK + 4:#x}
 """
 
@@ -615,6 +668,8 @@ def main(src, dst):
     for i, x in enumerate(ins):
         if x.mnemonic != "mov" or not x.op_str.startswith("w"):
             continue
+        if 0x4790C <= x.address < 0x47B4C or 0x4A6F8 <= x.address < 0x4A860:
+            continue  # dead code reused for patches
         reg, _, imm = x.op_str.partition(", #")
         try:
             lo = int(imm, 0)
@@ -635,7 +690,7 @@ def main(src, dst):
             if y.op_str.startswith(reg + ",") or y.op_str.startswith(reg + " "):
                 break
     print("recoloured:", {hex(k): v for k, v in recol.items()})
-    assert all(v >= 19 for v in recol.values()), recol
+    assert all(v >= 17 for v in recol.values()), recol  # 17 live toggles (3 removed ones are dead code)
 
     a = CAVE_A
     chunks = {}
