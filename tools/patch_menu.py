@@ -39,6 +39,15 @@ Changes
      itself is new, the old GL object names are cleared before the OpenGL
      backend shuts down, so it no longer deletes the game's own textures or
      buffers that reuse those names in the new context.
+  6. Panic also hides the menu itself: while panic is on the menu window is
+     folded, drawn fully transparent and ignores touches, so only the faint
+     panic button is left. Overlays the menu draws (Preview, Show, HUD)
+     don't depend on whether the menu is open, so closing it with the toggle
+     keeps them on screen; only panic hides them.
+  7. Modern theme: dark translucent panel, violet accent, softer rounding
+     and spacing (style written just before the menu's ScaleAllSizes), and
+     the 19 on/off toggle buttons recoloured (white-tint off, violet on,
+     soft violet outline instead of gold).
 
 Usage: patch_menu.py <in.so> <out.so>
 Requires: pip install keystone-engine capstone
@@ -65,7 +74,9 @@ FMT_TAIL    = 0x45EE4   # stores w3 -> detected player (0x108f80), x4 = suffix
 EMPTY_STR   = 0xF8F4    # ""
 
 BEGIN_CALL  = 0x46B3C   # bl ImGui::Begin for the main menu window
-BEGIN_WRAP  = 0x47960   # new wrapper (more reused dead code)
+CAVE_C      = 0x93000   # ImGui::ShowMetricsWindow + debug tools: compiled in, never called
+CAVE_C_END  = 0x95000
+BEGIN_WRAP  = CAVE_C    # menu Begin() wrapper
 F_BEGIN     = 0x7C9F8   # ImGui::Begin(name, p_open, flags)
 F_PUSHCOL   = 0x6F464   # ImGui::PushStyleColor(idx, ImU32)
 F_POPCOL    = 0x6F57C   # ImGui::PopStyleColor(count)
@@ -85,12 +96,82 @@ RENDER_CALL = 0x41790   # bl ImGui::Render in the per-frame driver
 SURF_HOOK   = 0x40BB8   # eglSwapBuffers hook: "ldr x8, [x22, #0x378]" (saved surface)
 SHUT_CALL   = 0x40C84   # bl ImGui_ImplOpenGL3_Shutdown on GL context change
 CAVE_A      = 0x47A68   # surface fix, GL fix, panic wipe
-CAVE_B      = 0x4A6F8   # panic button UI (dead Slot Y / Elixir speed code)
+CAVE_B      = 0x94000   # panic button UI (inside cave C)
 PANIC       = 0x121F01  # panic flag
 LASTSWAP    = 0x121F08  # steady_clock ns of last swap on the remembered surface
 
 PANIC_FLAGS = 0xC11EF   # NoTitleBar|NoResize|NoMove|NoScrollbar|NoCollapse|AlwaysAutoResize|NoBackground|NoSavedSettings|NoFocusOnAppearing|NoNav
 COL_PANIC_ON = 0x4D5A5AE6  # reddish, alpha 0.30
+ALPHA_PUSHED = 0x121F02 # menu Alpha=0 pushed this frame (popped after End)
+END_CALL    = 0x4B264   # bl ImGui::End for the menu window
+SCALE_CALL  = 0x40E1C   # bl ImGuiStyle::ScaleAllSizes after the menu's style setup
+F_SCALE     = 0x6A6AC   # ImGuiStyle::ScaleAllSizes(this, float)
+F_PUSHVAR1  = 0x6F8AC   # ImGui::PushStyleVar(idx, float)
+F_SETNXTCOL = 0x86D54   # ImGui::SetNextWindowCollapsed(bool, cond)
+MENU_NOINPUT = 0xC0200  # NoMouseInputs | NoNav
+
+# Toggle-button palette (ImU32 0xAABBGGRR): old -> new
+TOGGLE_COLORS = {
+    0xEB5C382C: 0x14FFFFFF,  # off
+    0xF584523E: 0x24FFFFFF,  # off hovered
+    0xFFC87856: 0x38FFFFFF,  # off pressed
+    0xFF6E9612: 0xD9FF5C7C,  # on   (violet #7C5CFF)
+    0xFF84B41C: 0xE6FF748F,  # on hovered
+    0xFF58780C: 0xFFF04666,  # on pressed
+    0xE65AC8F0: 0x8CFDB5C4,  # outline of "on" buttons (was gold)
+}
+
+# Theme: ImGuiStyle float fields (offsets for Dear ImGui 1.91.9), pre-scale
+STYLE_FLOATS = [
+    (0x08, 12.0), (0x0C, 12.0),   # WindowPadding
+    (0x10, 14.0),                 # WindowRounding
+    (0x14, 1.0),                  # WindowBorderSize
+    (0x30, 10.0), (0x34, 1.0),    # ChildRounding, ChildBorderSize
+    (0x38, 10.0), (0x3C, 1.0),    # PopupRounding, PopupBorderSize
+    (0x40, 10.0), (0x44, 6.0),    # FramePadding
+    (0x48, 9.0), (0x4C, 0.0),     # FrameRounding, FrameBorderSize
+    (0x50, 8.0), (0x54, 7.0),     # ItemSpacing
+    (0x58, 6.0), (0x5C, 5.0),     # ItemInnerSpacing
+    (0x78, 8.0), (0x7C, 8.0),     # ScrollbarSize, ScrollbarRounding
+    (0x80, 10.0), (0x84, 8.0),    # GrabMinSize, GrabRounding
+    (0xC8, 1.0),                  # SeparatorTextBorderSize
+]
+A = (0.486, 0.361, 1.0)  # accent #7C5CFF
+STYLE_COLORS = [  # ImGuiCol_ 0..32, RGBA
+    (0.94, 0.95, 0.98, 1.00),  # Text
+    (0.52, 0.54, 0.62, 1.00),  # TextDisabled
+    (0.06, 0.065, 0.09, 0.93), # WindowBg
+    (1.0, 1.0, 1.0, 0.03),     # ChildBg
+    (0.08, 0.085, 0.11, 0.97), # PopupBg
+    (1.0, 1.0, 1.0, 0.08),     # Border
+    (0.0, 0.0, 0.0, 0.0),      # BorderShadow
+    (1.0, 1.0, 1.0, 0.06),     # FrameBg
+    (1.0, 1.0, 1.0, 0.10),     # FrameBgHovered
+    (*A, 0.35),                # FrameBgActive
+    (0.06, 0.065, 0.09, 0.95), # TitleBg
+    (0.09, 0.09, 0.13, 0.98),  # TitleBgActive
+    (0.06, 0.065, 0.09, 0.60), # TitleBgCollapsed
+    (0.08, 0.085, 0.11, 1.0),  # MenuBarBg
+    (0.0, 0.0, 0.0, 0.0),      # ScrollbarBg
+    (1.0, 1.0, 1.0, 0.12),     # ScrollbarGrab
+    (1.0, 1.0, 1.0, 0.20),     # ScrollbarGrabHovered
+    (*A, 0.80),                # ScrollbarGrabActive
+    (0.66, 0.58, 1.0, 1.0),    # CheckMark
+    (*A, 0.90),                # SliderGrab
+    (0.66, 0.58, 1.0, 1.0),    # SliderGrabActive
+    (1.0, 1.0, 1.0, 0.07),     # Button
+    (1.0, 1.0, 1.0, 0.13),     # ButtonHovered
+    (*A, 0.65),                # ButtonActive
+    (*A, 0.22),                # Header
+    (*A, 0.32),                # HeaderHovered
+    (*A, 0.48),                # HeaderActive
+    (1.0, 1.0, 1.0, 0.08),     # Separator
+    (*A, 0.50),                # SeparatorHovered
+    (*A, 0.90),                # SeparatorActive
+    (1.0, 1.0, 1.0, 0.05),     # ResizeGrip
+    (*A, 0.45),                # ResizeGripHovered
+    (*A, 0.85),                # ResizeGripActive
+]
 COLLAPSED   = 0x121F00  # flag: menu was collapsed last frame (zero page past .bss)
 
 # ImU32 colours are 0xAABBGGRR
@@ -104,7 +185,6 @@ EXPECT = {
     RENDER_CALL: "bl #0x82148",
     SURF_HOOK:   "ldr x8, [x22, #0x378]",
     SHUT_CALL:   "bl #0xec784",
-    CAVE_B:      "adrp x0, #0x13000",
     SKIP_FROM:   "adrp x24, #0x104000",
     DETECT_HOOK: "cmp w20, #2",
     CAVE:        "mov w9, #0x382c",
@@ -145,6 +225,18 @@ WRAP_SRC = f"""
     mov  x20, x1
     mov  w21, w2
     adrp x22, {COLLAPSED & ~0xFFF:#x}
+    ldrb w8, [x22, #{PANIC & 0xFFF:#x}]
+    strb w8, [x22, #{ALPHA_PUSHED & 0xFFF:#x}]
+    cbz  w8, nopanic
+    mov  w0, #1                  // panic: fold the menu,
+    mov  w1, #1                  // ImGuiCond_Always
+    bl   {F_SETNXTCOL:#x}
+    movi d0, #0                  // draw it fully transparent
+    mov  w0, #0                  // ImGuiStyleVar_Alpha
+    bl   {F_PUSHVAR1:#x}
+    {movw("w8", MENU_NOINPUT)}
+    orr  w21, w21, w8            // and let touches pass through
+nopanic:
     ldrb w8, [x22, #{COLLAPSED & 0xFFF:#x}]
     cbz  w8, plain
     mov  w0, #12                 // ImGuiCol_TitleBgCollapsed
@@ -159,7 +251,8 @@ WRAP_SRC = f"""
     mov  w0, #5                  // ImGuiCol_Border
     {movw("w1", COL_BORDER)}
     bl   {F_PUSHCOL:#x}
-    adr  x0, label
+    adrp x0, {{LABEL_PAGE}}
+    add  x0, x0, {{LABEL_OFF}}
     mov  x1, x20
     mov  w2, w21
     bl   {F_BEGIN:#x}
@@ -196,8 +289,50 @@ done:
     ldp  x19, x20, [sp, #0x10]
     ldp  x29, x30, [sp], #0x40
     ret
-label:
 """
+
+END_SRC = f"""
+    stp  x29, x30, [sp, #-0x10]!
+    mov  x29, sp
+    bl   {F_END:#x}
+    adrp x8, {ALPHA_PUSHED & ~0xFFF:#x}
+    ldrb w9, [x8, #{ALPHA_PUSHED & 0xFFF:#x}]
+    cbz  w9, end_out
+    strb wzr, [x8, #{ALPHA_PUSHED & 0xFFF:#x}]
+    mov  w0, #1
+    bl   {F_POPVAR:#x}
+end_out:
+    ldp  x29, x30, [sp], #0x10
+    ret
+"""
+
+STYLE_SRC = f"""
+    stp  x29, x30, [sp, #-0x20]!
+    mov  x29, sp
+    str  d8, [sp, #0x10]
+    fmov s8, s0                  // x0 = ImGuiStyle*, s0 = scale
+    adrp x1, {{TBL_PAGE}}
+    add  x1, x1, {{TBL_OFF}}
+st_loop:
+    ldp  w2, w3, [x1], #8
+    cmn  w2, #1
+    b.eq st_cols
+    str  w3, [x0, x2]
+    b    st_loop
+st_cols:
+    add  x2, x0, #0xfc           // Colors[0]
+    mov  w3, #{len(STYLE_COLORS)}
+st_col:
+    ldr  q0, [x1], #16
+    str  q0, [x2], #16
+    subs w3, w3, #1
+    b.ne st_col
+    fmov s0, s8
+    ldr  d8, [sp, #0x10]
+    ldp  x29, x30, [sp], #0x20
+    b    {F_SCALE:#x}
+"""
+
 LABEL = b"Menu###Elixir\0"
 
 def H(a): return f"{a & ~0xFFF:#x}"
@@ -276,6 +411,9 @@ CAVE_B_SRC = f"""
     stp  x19, x20, [sp, #0x10]
     stp  d8, d9, [sp, #0x20]
     stp  d10, d11, [sp, #0x30]
+    fmov s0, #1.0
+    mov  w0, #0                 // ImGuiStyleVar_Alpha = 1 for the button
+    bl   {F_PUSHVAR1:#x}
     adrp x8, {0x11B000:#x}
     ldr  x8, [x8, #0xc88]       // GImGui
     ldr  x19, [x8, #0x13a8]     // CurrentWindow (the menu)
@@ -347,7 +485,7 @@ col_ok:
     strb w10, [x9, {L(PANIC)}]
 pb_end:
     bl   {F_END:#x}
-    mov  w0, #1
+    mov  w0, #2                 // WindowPadding, Alpha
     bl   {F_POPVAR:#x}
     ldp  d10, d11, [sp, #0x30]
     ldp  d8, d9, [sp, #0x20]
@@ -374,11 +512,59 @@ def main(src, dst):
         (CAVE,        asm(CAVE_SRC, CAVE)),
         (BEGIN_CALL,  asm(f"bl {BEGIN_WRAP:#x}", BEGIN_CALL)),
     ]
-    wrap = asm(WRAP_SRC, BEGIN_WRAP)
-    assert CAVE + len(patches[2][1]) <= BEGIN_WRAP
+    import struct
+    def fill(src, **kw):
+        for k, v in kw.items():
+            src = src.replace("{%s_PAGE}" % k, H(v)).replace("{%s_OFF}" % k, L(v))
+        return src
+    n = len(asm(fill(WRAP_SRC, LABEL=BEGIN_WRAP), BEGIN_WRAP))
+    label = BEGIN_WRAP + n
+    wrap = asm(fill(WRAP_SRC, LABEL=label), BEGIN_WRAP)
+    assert len(wrap) == n
     patches.append((BEGIN_WRAP, wrap))
-    assert BEGIN_WRAP + len(wrap) + len(LABEL) <= CAVE_A
-    buf[BEGIN_WRAP+len(wrap):BEGIN_WRAP+len(wrap)+len(LABEL)] = LABEL
+    buf[label:label+len(LABEL)] = LABEL
+    c = (label + len(LABEL) + 15) & ~15
+    endw = asm(END_SRC, c)
+    patches.append((c, endw))
+    patches.append((END_CALL, asm(f"bl {c:#x}", END_CALL)))
+    c = (c + len(endw) + 15) & ~15
+    n = len(asm(fill(STYLE_SRC, TBL=c), c))
+    tbl = (c + n + 15) & ~15
+    style = asm(fill(STYLE_SRC, TBL=tbl), c)
+    patches.append((c, style))
+    patches.append((SCALE_CALL, asm(f"bl {c:#x}", SCALE_CALL)))
+    data = b"".join(struct.pack("<If", o, v) for o, v in STYLE_FLOATS) + struct.pack("<II", 0xFFFFFFFF, 0)
+    data += b"".join(struct.pack("<4f", *col) for col in STYLE_COLORS)
+    buf[tbl:tbl+len(data)] = data
+    assert tbl + len(data) <= CAVE_B, hex(tbl + len(data))
+
+    # recolour the menu's on/off toggle buttons (movz/movk immediate pairs)
+    ins = list(cs.disasm(bytes(buf[0x3E400:0x66000]), 0x3E400))  # mod code
+    recol = {k: 0 for k in TOGGLE_COLORS}
+    for i, x in enumerate(ins):
+        if x.mnemonic != "mov" or not x.op_str.startswith("w"):
+            continue
+        reg, _, imm = x.op_str.partition(", #")
+        try:
+            lo = int(imm, 0)
+        except ValueError:
+            continue
+        if lo > 0xFFFF:
+            continue
+        for y in ins[i+1:i+24]:
+            if y.mnemonic == "movk" and y.op_str.startswith(reg + ",") and y.op_str.endswith("lsl #16"):
+                hi = int(y.op_str.split("#")[1].split(",")[0], 0)
+                old = (hi << 16) | lo
+                if old in TOGGLE_COLORS:
+                    new = TOGGLE_COLORS[old]
+                    patches.append((x.address, asm(f"movz {reg}, #{new & 0xFFFF:#x}", x.address)))
+                    patches.append((y.address, asm(f"movk {reg}, #{new >> 16:#x}, lsl #16", y.address)))
+                    recol[old] += 1
+                break
+            if y.op_str.startswith(reg + ",") or y.op_str.startswith(reg + " "):
+                break
+    print("recoloured:", {hex(k): v for k, v in recol.items()})
+    assert all(v >= 19 for v in recol.values()), recol
 
     a = CAVE_A
     chunks = {}
@@ -399,7 +585,7 @@ def main(src, dst):
     pname, plabel = CAVE_B + n, CAVE_B + n + len(PNAME)
     cave_b = asm(cave_b_src(pname, plabel), CAVE_B)
     assert len(cave_b) == n
-    assert plabel + len(PLABEL) <= 0x4A860, hex(plabel + len(PLABEL))
+    assert plabel + len(PLABEL) <= CAVE_C_END, hex(plabel + len(PLABEL))
     patches.append((CAVE_B, cave_b))
     buf[pname:pname+len(PNAME)] = PNAME
     buf[plabel:plabel+len(PLABEL)] = PLABEL
