@@ -69,6 +69,11 @@ def asm(src, addr):
 SKIP_FROM   = 0x4790C   # start of "Freeze enemy" button block
 SKIP_TO     = 0x4A860   # start of "Map" row (after "Elixir speed")
 DETECT_HOOK = 0x468D4   # entry of the old P0/P1 heuristic (auto mode, unresolved)
+# Camera-based Auto Me detection. OFF: on a device it made the game crash on
+# entering a battle (it most likely picks the wrong side, e.g. from a stale
+# loading-screen camera, and the menu then hooks the wrong player's data).
+# Setting Me: P0 / P1 by hand is unaffected.
+ENABLE_CAMERA_AUTO_ME = False
 CAVE        = 0x47910   # dead code after SKIP_FROM, reused for new detection
 FMT_TAIL    = 0x45EE4   # stores w3 -> detected player (0x108f80), x4 = suffix
 EMPTY_STR   = 0xF8F4    # ""
@@ -574,8 +579,10 @@ def main(src, dst):
             sys.exit(f"unexpected code at {a:#x}: {got!r} (want {want!r}) - wrong/already patched file?")
     patches = [
         (SKIP_FROM,   asm(f"b {SKIP_TO:#x}", SKIP_FROM)),
+    ] + ([
         (DETECT_HOOK, asm(f"b {CAVE:#x}", DETECT_HOOK)),
         (CAVE,        asm(CAVE_SRC, CAVE)),
+    ] if ENABLE_CAMERA_AUTO_ME else []) + [
         (BEGIN_CALL,  asm(f"bl {BEGIN_WRAP:#x}", BEGIN_CALL)),
     ]
     import struct
