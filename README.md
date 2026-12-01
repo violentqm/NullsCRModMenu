@@ -31,10 +31,27 @@ value when one player's elixir ticks at least twice as often as the other's.
 In a normal battle both players tick about equally, so the detected player
 stayed at -1 ("battle: press Me: P0 / P1").
 
+## Inject on a rooted phone (no reinstall)
+
+Android looks for an app's native libraries in its install folder (`/data/app/.../lib/arm64`) before the ones inside the APK, and the game loads the menu by name. `tools/inject_menu.sh` uses root to put the patched menu there, so menu updates are a ~1 MB download plus a game restart instead of an 800 MB reinstall. It works with any Nulls v16 install, including the original APK.
+
+In Termux:
+
+```sh
+pkg install -y curl
+curl -fLO https://raw.githubusercontent.com/violentqm/NullsCRModMenu/ccr-ed098926-7icm4g/tools/inject_menu.sh
+sh inject_menu.sh          # download the latest menu and inject it (asks for root)
+sh inject_menu.sh status   # with the game open: shows whether the injected menu is loaded
+sh inject_menu.sh remove   # go back to the menu built into the APK
+```
+
+Reinstalling or updating the app clears the injected file; run the script again afterwards.
+
 ## Files
 
 - `patched/lib/arm64-v8a/clashserverlua.so`: the patched menu library.
 - `tools/patch_menu.py`: applies the patch to the original library. It checks the original instructions first.
+- `tools/inject_menu.sh`: injects the patched menu into the installed app on a rooted phone.
 - `tools/replace_stored_entry.py`: swaps the library inside the APK in place.
 - `tools/SignApk.java`, `tools/VerifyApk.java`: v1/v2/v3 signing and verification using Google's `apksig`.
 
