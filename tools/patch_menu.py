@@ -102,6 +102,12 @@ F_FOPEN, F_FSEEK, F_FTELL, F_FREAD, F_FCLOSE = 0xF5CD0, 0xF5E40, 0xF5E50, 0xF5E6
 F_TEXT      = 0xC77C4   # ImGui::Text(fmt, ...)
 CRASH_FLAGS = 0xC1167   # NoTitleBar|NoResize|NoMove|NoCollapse|AlwaysAutoResize|NoSavedSettings|NoFocusOnAppearing|NoNav
 
+# Performance: the library-base lookup (dl_iterate_phdr over every loaded
+# library, /proc/self/maps as fallback) ran several times per frame and never
+# cached. Cache the last (name pointer -> base) result; base 0 isn't cached.
+F_LIBBASE   = 0x443F4
+LIBBASE_CACHE = 0x121F30  # +0 name pointer, +8 base
+
 HUD_RANGE = (0x563A4, 0x57DC0)
 HUD_COLORS = {
     0xE81E100C: 0xED17110F,  # panel background
@@ -109,13 +115,25 @@ HUD_COLORS = {
     0xF0302468: 0xA6FF7C5C,  # "ENEMY HAND" header (was red)   -> indigo
     0x4696E6FF: 0x14FFFFFF,  # header highlight gradient (was yellow)
     0x0096E6FF: 0x00FFFFFF,
-    0x4646C8FF: 0x38FF5C7C,  # outer glow (was gold)            -> violet
+    0x4646C8FF: 0x00FF5C7C,  # outer glow (was gold)            -> removed
     0xEB54C4F0: 0x2EFFFFFF,  # border (was gold)                -> soft white
     0xEB340C28: 0xEB241A1A,  # card tile background
     0xD22D1419: 0xD2241A1A,
     0xC814050A: 0xC8130F0D,
     0xC81E0614: 0xC8171111,
     0xBE261612: 0xBE241A1A,
+    # cleaner look
+    0x4E6E6B28: 0x59000000,  # teal text shadow                -> soft black
+    0xFFE63CD7: 0xE6FF5C7C,  # bright purple fill               -> violet
+    0xDCEB96DC: 0x40FFFFFF,  # lavender outline                 -> subtle white
+    0xFFEBC8BE: 0xFFF5F0F0,  # lavender text                    -> near white
+    0xEB784628: 0x66784628,  # rarity frames: same hues, much softer
+    0xEB146482: 0x66146482,
+    0xEB145096: 0x66145096,
+    0xEB8C235F: 0x668C235F,
+    0xEB786E19: 0x66786E19,
+    0xFFD634C4: 0xFFFF5C7C,  # purple badge                     -> violet
+    0xFFFA78EC: 0xFFFF8FA6,  # pink badge                       -> light violet
 }
 CAVE        = 0x47910   # dead code after SKIP_FROM, reused for new detection
 FMT_TAIL    = 0x45EE4   # stores w3 -> detected player (0x108f80), x4 = suffix
@@ -897,6 +915,45 @@ def main(src, dst):
     patches.append((CRASH_UI, code))
     for a_, t in zip(addrs, CRASH_STRS):
         buf[a_:a_+len(t)] = t
+
+    # cached library-base lookup
+    q = (q + 15) & ~15
+    assert dis1(buf, F_LIBBASE) == "stp x29, x30, [sp, #-0x30]!", dis1(buf, F_LIBBASE)
+    tramp = q
+    code_t = asm(f"stp x29, x30, [sp, #-0x30]!\n b {F_LIBBASE + 4:#x}", tramp)
+    patches.append((tramp, code_t))
+    q += len(code_t)
+    cache = q
+    code_c = asm(f"""
+    adrp x9, {LIBBASE_CACHE & ~0xFFF:#x}
+    add  x9, x9, #{LIBBASE_CACHE & 0xFFF:#x}
+    ldp  x10, x11, [x9]
+    cmp  x10, x0
+    b.ne lb_miss
+    cbz  x11, lb_miss
+    mov  x0, x11
+    ret
+lb_miss:
+    stp  x29, x30, [sp, #-0x20]!
+    mov  x29, sp
+    str  x19, [sp, #0x10]
+    mov  x19, x0
+    bl   {tramp:#x}
+    cbz  x0, lb_out
+    adrp x9, {LIBBASE_CACHE & ~0xFFF:#x}
+    add  x9, x9, #{LIBBASE_CACHE & 0xFFF:#x}
+    str  xzr, [x9, #8]
+    str  x19, [x9]
+    str  x0, [x9, #8]
+lb_out:
+    ldr  x19, [sp, #0x10]
+    ldp  x29, x30, [sp], #0x20
+    ret
+""", cache)
+    patches.append((cache, code_c))
+    patches.append((F_LIBBASE, asm(f"b {cache:#x}", F_LIBBASE)))
+    q += len(code_c)
+    assert q <= CAVE_C_END
     for a, code in patches:
         buf[a:a+len(code)] = code
         for i in cs.disasm(code, a):
