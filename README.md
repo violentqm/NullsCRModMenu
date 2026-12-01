@@ -1,1 +1,53 @@
 # NullsCRModMenu
+
+Patches for the ImGui mod menu (`lib/arm64-v8a/clashserverlua.so`) in
+`Nulls_v16_HackMenuVIP.ai (3).apk`. Only the menu library is changed:
+`libg.so` and `classes.dex` (the game and its server communication) are not touched.
+
+## Changes
+
+| Change | How |
+|---|---|
+| Removed **Freeze enemy**, **Free cards**, **Auto play** (and its Slot Y panel), **Elixir speed** | The menu jumps straight from the Preview / Me row to the Map row (`0x4790c: b 0x4a860`). Their toggles are in `.bss`, aren't saved to the config, and only those buttons set them, so they stay off. |
+| Fixed Auto mode for **Me: P0 / P1** | Auto mode now uses the orientation of the battle camera that the menu already captures each frame (`m0` at `0x10c238`): `m0 > 0` means P1 and `m0 < 0` means P0. The library already uses the same rule for Auto **Flip labels**. If there's no fresh camera sample (within 2 s of the current battle's elixir tick), it falls back to the old heuristic. |
+| Fixed Auto mode for **Flip labels** | Auto flip is calculated from the detected player (`flip = (me == P0)`). It never worked because detection never resolved. Fixing detection fixes it. |
+| Restyled the **menu toggle** | The toggle is the collapsed menu window (originally titled "Elixir"). The `Begin()` call is wrapped so that while it's collapsed it shows as a medium-sized, ~70% transparent grey-white bar with faint "Menu" text, about 22% of the screen's short side wide. Opening it works as before (tap the arrow, or double-tap the bar), and the open menu looks unchanged. Colours and width are constants at the top of `tools/patch_menu.py`. |
+| **Panic toggle** | A small square "P" button sits right next to the menu toggle: to its right, or to its left when there's no room. Tapping it hides every overlay the menu draws (labels, HUD, previews, landing points, debug text) by emptying ImGui's foreground draw list just before `Render()`. Tapping it again brings them back. It turns faint red while panic is on. The menu keeps tracking the battle in the background, so overlays come back instantly. |
+| **Panic hides the menu too** | While panic is on, the menu window is folded, drawn fully transparent and lets touches pass through to the game, so only the faint panic button is left. Tap it again and the menu toggle and all overlays come back. Without panic, closing the menu with the toggle leaves Preview / Show / HUD overlays on screen, because they don't depend on whether the menu is open. |
+| **Modern theme** | Dark translucent panel with a violet accent (#7C5CFF), softer rounding and roomier spacing, applied just before the menu's own `ScaleAllSizes` so it scales with the screen. All on/off toggle buttons are recoloured: faint white when off, violet when on, with a soft violet outline instead of gold. The palette and sizes are tables at the top of `tools/patch_menu.py`. |
+| Fixed the menu **disappearing after leaving and returning** | The `eglSwapBuffers` hook remembered the first EGL surface and ignored every other one. Android creates a new surface when you return to the app, so the menu never drew again until a full restart. Now the hook switches to the new surface once the old one hasn't been shown for more than 1 s. If the GL context is also new, the old GL object IDs are cleared before ImGui's OpenGL backend shuts down. Before, it would delete those IDs inside the new context, where they can belong to the game's own textures and buffers. |
+
+Why the old Auto detection failed: it compared per-player "bottom bar" and
+"top bar" elixir-tick counters. The top-bar counter (`0x11bc30`) is reset but
+never incremented anywhere in the library. The bottom-bar counter only gets a
+value when one player's elixir ticks at least twice as often as the other's.
+In a normal battle both players tick about equally, so the detected player
+stayed at -1 ("battle: press Me: P0 / P1").
+
+## Files
+
+- `patched/lib/arm64-v8a/clashserverlua.so`: the patched menu library.
+- `tools/patch_menu.py`: applies the patch to the original library. It checks the original instructions first.
+- `tools/replace_stored_entry.py`: swaps the library inside the APK in place.
+- `tools/SignApk.java`, `tools/VerifyApk.java`: v1/v2/v3 signing and verification using Google's `apksig`.
+
+## Rebuild
+
+```sh
+pip install keystone-engine capstone
+python3 tools/patch_menu.py original/clashserverlua.so clashserverlua.so
+cp original.apk unsigned.apk
+python3 tools/replace_stored_entry.py unsigned.apk lib/arm64-v8a/clashserverlua.so clashserverlua.so
+# apksig.jar: https://dl.google.com/dl/android/maven2/com/android/tools/build/apksig/8.7.3/apksig-8.7.3.jar
+javac -cp apksig.jar tools/SignApk.java tools/VerifyApk.java
+keytool -genkeypair -keystore mod.p12 -storetype PKCS12 -storepass android -alias mod -keyalg RSA -keysize 2048 -validity 10000 -dname CN=Mod
+java -cp apksig.jar:tools SignApk mod.p12 android mod unsigned.apk patched.apk
+java -cp apksig.jar:tools VerifyApk patched.apk
+```
+
+The re-signed APK has a different signature from the original, so uninstall the original before installing it.
+
+New code lives in parts of the library that are never run: the removed features' buttons, and ImGui's built-in Metrics/Debug windows (`0x93000`-`0x95000`), which are compiled in but never called. A few bytes of zero-filled memory just past `.bss` (`0x121f00`) hold the toggle, panic and frame flags.
+
+Note: `lib/armeabi-v7a/clashserverlua.so` in the original APK is the same
+64-bit binary, so a 32-bit process can't load it. It is left as is.
