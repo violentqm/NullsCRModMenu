@@ -25,6 +25,20 @@ Changes
      collapsed it is a medium-sized, ~70% transparent grey-white bar with
      faint "Menu" text, about 22% of the screen's short side wide. Tap the
      arrow (or double-tap the bar) to open it as before.
+  4. Panic toggle: a small square "P" button right next to the menu toggle
+     (right of it, or left if there is no room). Tapping it hides every
+     overlay the menu draws (labels, HUD, previews, landing points, debug
+     text, ...) by emptying ImGui's foreground draw list just before
+     Render(); tapping again shows them. The button tints red while panic is
+     on. Game tracking keeps running, so features resume instantly.
+  5. Fix the menu disappearing after leaving and returning to the game.
+     The eglSwapBuffers hook remembered the first EGL surface and skipped
+     every other one; Android makes a new surface when the app returns, so
+     the menu never drew again. Now, if the remembered surface hasn't been
+     presented for over 1 s, the hook adopts the new one. When the GL context
+     itself is new, the old GL object names are cleared before the OpenGL
+     backend shuts down, so it no longer deletes the game's own textures or
+     buffers that reuse those names in the new context.
 
 Usage: patch_menu.py <in.so> <out.so>
 Requires: pip install keystone-engine capstone
@@ -56,7 +70,27 @@ F_BEGIN     = 0x7C9F8   # ImGui::Begin(name, p_open, flags)
 F_PUSHCOL   = 0x6F464   # ImGui::PushStyleColor(idx, ImU32)
 F_POPCOL    = 0x6F57C   # ImGui::PopStyleColor(count)
 F_GETIO     = 0x76590   # ImGui::GetIO()
-F_SETWSIZE  = 0x868D0   # ImGui::SetWindowSize(const ImVec2&, cond)
+F_SETWSIZE  = 0x869C8   # ImGui::SetWindowSize(const ImVec2&, cond)  (0x868D0 is SetWindowPos)
+F_SETNXTPOS = 0x86C6C   # ImGui::SetNextWindowPos(const ImVec2&, cond, const ImVec2& pivot)
+F_END       = 0x81B2C   # ImGui::End()
+F_BUTTONEX  = 0xC84D0   # ImGui::ButtonEx(label, const ImVec2& size, flags)
+F_PUSHVAR2  = 0x6FB10   # ImGui::PushStyleVar(idx, const ImVec2&)
+F_POPVAR    = 0x6FBD8   # ImGui::PopStyleVar(count)
+F_FGDL      = 0x76344   # ImGui::GetForegroundDrawList()
+F_RENDER    = 0x82148   # ImGui::Render()
+F_NOW       = 0xF5D20   # std::chrono::steady_clock::now() (ns)
+F_GL3_SHUT  = 0xEC784   # ImGui_ImplOpenGL3_Shutdown()
+
+RENDER_CALL = 0x41790   # bl ImGui::Render in the per-frame driver
+SURF_HOOK   = 0x40BB8   # eglSwapBuffers hook: "ldr x8, [x22, #0x378]" (saved surface)
+SHUT_CALL   = 0x40C84   # bl ImGui_ImplOpenGL3_Shutdown on GL context change
+CAVE_A      = 0x47A68   # surface fix, GL fix, panic wipe
+CAVE_B      = 0x4A6F8   # panic button UI (dead Slot Y / Elixir speed code)
+PANIC       = 0x121F01  # panic flag
+LASTSWAP    = 0x121F08  # steady_clock ns of last swap on the remembered surface
+
+PANIC_FLAGS = 0xC11EF   # NoTitleBar|NoResize|NoMove|NoScrollbar|NoCollapse|AlwaysAutoResize|NoBackground|NoSavedSettings|NoFocusOnAppearing|NoNav
+COL_PANIC_ON = 0x4D5A5AE6  # reddish, alpha 0.30
 COLLAPSED   = 0x121F00  # flag: menu was collapsed last frame (zero page past .bss)
 
 # ImU32 colours are 0xAABBGGRR
@@ -67,6 +101,10 @@ WIDTH_FRAC  = 0x3E6147AE  # 0.22f of the screen's short side
 
 EXPECT = {
     BEGIN_CALL:  "bl #0x7c9f8",
+    RENDER_CALL: "bl #0x82148",
+    SURF_HOOK:   "ldr x8, [x22, #0x378]",
+    SHUT_CALL:   "bl #0xec784",
+    CAVE_B:      "adrp x0, #0x13000",
     SKIP_FROM:   "adrp x24, #0x104000",
     DETECT_HOOK: "cmp w20, #2",
     CAVE:        "mov w9, #0x382c",
@@ -136,6 +174,7 @@ plain:
     bl   {F_BEGIN:#x}
     mov  w19, w0
 after:
+    bl   {CAVE_B:#x}             // panic button next to the toggle
     eor  w8, w19, #1
     and  w8, w8, #1
     strb w8, [x22, #{COLLAPSED & 0xFFF:#x}]
@@ -161,6 +200,164 @@ label:
 """
 LABEL = b"Menu###Elixir\0"
 
+def H(a): return f"{a & ~0xFFF:#x}"
+def L(a): return f"#{a & 0xFFF:#x}"
+
+SURF_SRC = f"""
+surf:                           // entered from the swap hook, x0 = current context
+    mov  x21, x0
+    ldr  x8, [x22, #0x378]      // remembered surface
+    cbz  x8, go
+    cmp  x19, x8
+    b.eq same
+    bl   {F_NOW:#x}
+    adrp x9, {H(LASTSWAP)}
+    ldr  x10, [x9, {L(LASTSWAP)}]
+    sub  x10, x0, x10
+    movz x11, #0xca00
+    movk x11, #0x3b9a, lsl #16  // 1 s
+    cmp  x10, x11
+    b.lt pass
+    str  x19, [x22, #0x378]     // old surface is gone: adopt the new one
+    str  x0, [x9, {L(LASTSWAP)}]
+    b    go
+same:
+    bl   {F_NOW:#x}
+    adrp x9, {H(LASTSWAP)}
+    str  x0, [x9, {L(LASTSWAP)}]
+go:
+    mov  x0, x21
+    b    {0x40C0C:#x}
+pass:
+    b    {0x40BC8:#x}
+"""
+
+GLFIX_SRC = f"""                          // new GL context: forget old GL names, then shut down
+    stp  x29, x30, [sp, #-0x10]!
+    mov  x29, sp
+    bl   {F_GETIO:#x}
+    ldr  x8, [x0, #0xa0]        // OpenGL3 backend data
+    cbz  x8, gl_out
+    str  wzr, [x8, #0x2c]       // FontTexture
+    str  wzr, [x8, #0x30]       // ShaderHandle
+    str  xzr, [x8, #0x48]       // VboHandle, ElementsHandle
+gl_out:
+    ldp  x29, x30, [sp], #0x10
+    b    {F_GL3_SHUT:#x}
+"""
+
+WIPE_SRC = f"""                           // before Render(): panic -> empty foreground list
+    stp  x29, x30, [sp, #-0x10]!
+    mov  x29, sp
+    adrp x8, {H(PANIC)}
+    ldrb w9, [x8, {L(PANIC)}]
+    cbz  w9, wp_out
+    adrp x8, {0x11B000:#x}
+    ldr  x8, [x8, #0xc88]       // GImGui
+    cbz  x8, wp_out
+    ldr  w9, [x8, #0x1ee0]      // Viewports.Size
+    cmp  w9, #1
+    b.lt wp_out
+    ldr  x9, [x8, #0x1ee8]
+    ldr  x9, [x9]               // Viewports[0]
+    ldr  x10, [x9, #0x48]       // BgFgDrawLists[1]
+    cbz  x10, wp_out
+    mov  w10, #-1
+    str  w10, [x9, #0x3c]       // BgFgDrawListsLastFrame[1] = -1
+    bl   {F_FGDL:#x}            // -> list is reset to empty
+wp_out:
+    ldp  x29, x30, [sp], #0x10
+    b    {F_RENDER:#x}
+"""
+
+CAVE_B_SRC = f"""
+    stp  x29, x30, [sp, #-0x60]!
+    mov  x29, sp
+    stp  x19, x20, [sp, #0x10]
+    stp  d8, d9, [sp, #0x20]
+    stp  d10, d11, [sp, #0x30]
+    adrp x8, {0x11B000:#x}
+    ldr  x8, [x8, #0xc88]       // GImGui
+    ldr  x19, [x8, #0x13a8]     // CurrentWindow (the menu)
+    ldr  s8, [x8, #0x10c0]      // FontSize
+    {movw("w9", 0x3FCCCCCD)}
+    fmov s1, w9
+    fmul s8, s8, s1             // h = 1.6 * FontSize
+    ldp  s9, s10, [x19, #0x28]  // menu Pos
+    ldr  s11, [x19, #0x30]      // menu Size.x
+    ldr  s3, [x8, #0x10]        // io.DisplaySize.x
+    fmov s0, #0.25
+    fmul s0, s8, s0             // gap
+    fadd s1, s9, s11
+    fadd s1, s1, s0             // right of the toggle
+    fadd s4, s1, s8
+    fcmp s4, s3
+    b.le pos_ok
+    fsub s1, s9, s8
+    fsub s1, s1, s0             // no room: left of it
+    movi d4, #0
+    fmaxnm s1, s1, s4
+pos_ok:
+    stp  s1, s10, [sp, #0x40]
+    str  xzr, [sp, #0x48]       // pivot / zero padding
+    add  x0, sp, #0x40
+    mov  w1, #1                 // ImGuiCond_Always
+    add  x2, sp, #0x48
+    bl   {F_SETNXTPOS:#x}
+    mov  w0, #2                 // ImGuiStyleVar_WindowPadding
+    add  x1, sp, #0x48
+    bl   {F_PUSHVAR2:#x}
+    adrp x0, {{PNAME_PAGE}}
+    add  x0, x0, {{PNAME_OFF}}
+    mov  x1, xzr
+    {movw("w2", PANIC_FLAGS)}
+    bl   {F_BEGIN:#x}
+    cbz  w0, pb_end
+    adrp x9, {H(PANIC)}
+    ldrb w9, [x9, {L(PANIC)}]
+    {movw("w19", COL_BG)}
+    cbz  w9, col_ok
+    {movw("w19", COL_PANIC_ON)}
+col_ok:
+    mov  w0, #21                // Button
+    mov  w1, w19
+    bl   {F_PUSHCOL:#x}
+    mov  w0, #22                // ButtonHovered
+    mov  w1, w19
+    bl   {F_PUSHCOL:#x}
+    mov  w0, #23                // ButtonActive
+    mov  w1, w19
+    bl   {F_PUSHCOL:#x}
+    mov  w0, #0                 // Text
+    {movw("w1", COL_TEXT)}
+    bl   {F_PUSHCOL:#x}
+    stp  s8, s8, [sp, #0x50]
+    adrp x0, {{PLABEL_PAGE}}
+    add  x0, x0, {{PLABEL_OFF}}
+    add  x1, sp, #0x50
+    mov  w2, #0
+    bl   {F_BUTTONEX:#x}
+    mov  w20, w0
+    mov  w0, #4
+    bl   {F_POPCOL:#x}
+    tbz  w20, #0, pb_end
+    adrp x9, {H(PANIC)}
+    ldrb w10, [x9, {L(PANIC)}]
+    eor  w10, w10, #1
+    strb w10, [x9, {L(PANIC)}]
+pb_end:
+    bl   {F_END:#x}
+    mov  w0, #1
+    bl   {F_POPVAR:#x}
+    ldp  d10, d11, [sp, #0x30]
+    ldp  d8, d9, [sp, #0x20]
+    ldp  x19, x20, [sp, #0x10]
+    ldp  x29, x30, [sp], #0x60
+    ret
+"""
+PNAME  = b"##panic\0"
+PLABEL = b"P##panicbtn\0"
+
 def dis1(buf, addr):
     i = next(cs.disasm(buf[addr:addr+4], addr))
     return f"{i.mnemonic} {i.op_str}"
@@ -180,8 +377,32 @@ def main(src, dst):
     wrap = asm(WRAP_SRC, BEGIN_WRAP)
     assert CAVE + len(patches[2][1]) <= BEGIN_WRAP
     patches.append((BEGIN_WRAP, wrap))
-    assert BEGIN_WRAP + len(wrap) + len(LABEL) <= 0x47B4C
+    assert BEGIN_WRAP + len(wrap) + len(LABEL) <= CAVE_A
     buf[BEGIN_WRAP+len(wrap):BEGIN_WRAP+len(wrap)+len(LABEL)] = LABEL
+
+    a = CAVE_A
+    chunks = {}
+    for name, src in (("surf", SURF_SRC), ("glfix", GLFIX_SRC), ("wipe", WIPE_SRC)):
+        code = asm(src, a)
+        chunks[name] = a
+        patches.append((a, code))
+        a += len(code)
+    assert a <= 0x47B4C, hex(a)
+    patches.append((SURF_HOOK,   asm(f"b {chunks['surf']:#x}", SURF_HOOK)))
+    patches.append((SHUT_CALL,   asm(f"bl {chunks['glfix']:#x}", SHUT_CALL)))
+    patches.append((RENDER_CALL, asm(f"bl {chunks['wipe']:#x}", RENDER_CALL)))
+
+    def cave_b_src(pn, pl):
+        return (CAVE_B_SRC.replace("{PNAME_PAGE}", H(pn)).replace("{PNAME_OFF}", L(pn))
+                          .replace("{PLABEL_PAGE}", H(pl)).replace("{PLABEL_OFF}", L(pl)))
+    n = len(asm(cave_b_src(CAVE_B, CAVE_B), CAVE_B))
+    pname, plabel = CAVE_B + n, CAVE_B + n + len(PNAME)
+    cave_b = asm(cave_b_src(pname, plabel), CAVE_B)
+    assert len(cave_b) == n
+    assert plabel + len(PLABEL) <= 0x4A860, hex(plabel + len(PLABEL))
+    patches.append((CAVE_B, cave_b))
+    buf[pname:pname+len(PNAME)] = PNAME
+    buf[plabel:plabel+len(PLABEL)] = PLABEL
     for a, code in patches:
         buf[a:a+len(code)] = code
         for i in cs.disasm(code, a):
