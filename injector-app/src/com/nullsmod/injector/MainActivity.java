@@ -50,7 +50,7 @@ import java.util.zip.ZipFile;
 public class MainActivity extends Activity {
 
     static final class BuildInfo {
-        static final String VERSION = "1.3";
+        static final String VERSION = "1.4";
     }
 
     static final String NORMAL_PKG = "nullsroyale.rel.free";
@@ -317,7 +317,19 @@ public class MainActivity extends Activity {
         return "'" + s.replace("'", "'\\''") + "'";
     }
 
+    /** Install path of pkg's base.apk, only if its folder really belongs to pkg. */
     String apkPath(String pkg) {
+        String p = apkPathRaw(pkg);
+        if (p == null) return null;
+        String dir = new File(p).getParentFile().getName();  // e.g. nullsroyale.rel.free-AbC123==
+        if (!dir.equals(pkg) && !dir.startsWith(pkg + "-")) {
+            log("Android returned " + p + " for " + pkg + ", which belongs to a different app; not touching it.");
+            return null;
+        }
+        return p;
+    }
+
+    String apkPathRaw(String pkg) {
         Shell r = su("pm path " + pkg);
         for (String l : r.out.split("\n")) {
             if (l.startsWith("package:") && l.endsWith("base.apk")) return l.substring(8).trim();
@@ -362,16 +374,12 @@ public class MainActivity extends Activity {
                 log("Couldn't read the game version (" + e.getMessage() + ").");
             }
             if (crc != EXPECTED_LIBG_CRC) {
-                final String what = crc == -1 ? "couldn't be checked" : "is different";
-                log("Game version " + what + " (libg CRC " + Long.toHexString(crc) + ", menu expects "
-                        + Long.toHexString(EXPECTED_LIBG_CRC) + ").");
-                ui.post(() -> new AlertDialog.Builder(this)
-                        .setTitle("Different game version")
-                        .setMessage("This menu was made for Nulls v16. The installed game " + what
-                                + ", so the menu may not work or may crash the game. Inject anyway?")
-                        .setPositiveButton("Inject anyway", (d, w) -> run(() -> inject(pkg, true)))
-                        .setNegativeButton("Cancel", null)
-                        .show());
+                // The menu reads and hooks the game at addresses that only exist in this exact
+                // Nulls v16 build; on anything else it can only misbehave or crash, and replacing
+                // another game's libscid_sdk.so breaks it outright. So don't offer to force it.
+                log("Not injecting: " + pkg + " isn't the Nulls v16 build this menu was made for ("
+                        + (crc == -1 ? "game version couldn't be read" : "libg CRC " + Long.toHexString(crc))
+                        + "). Nothing was changed.");
                 return;
             }
             log("Game version matches Nulls v16.");

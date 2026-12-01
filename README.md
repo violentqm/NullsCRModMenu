@@ -40,7 +40,7 @@ stayed at -1 ("battle: press Me: P0 / P1").
 - After injecting, it closes the game (so the menu loads) and reopens it.
 
 Why the normal game is better: the old mod APK crashes when a match ends. Android's crash log shows `libg.so` (the game itself, identical to the normal app's) aborting on a Java class lookup that fails in the repackaged APK. The menu isn't involved. In that APK the menu also couldn't save its settings or crash log, because it was hard-coded to the normal app's folder.
-- Before injecting, it checks that the installed game is the same Nulls v16 build the menu was made for, by comparing the CRC of `libg.so`. If it differs, it warns you and asks before going ahead.
+- Before injecting, it checks that the installed game is the same Nulls v16 build the menu was made for, by comparing the CRC of `libg.so`. If it isn't, it refuses and changes nothing. The menu only works on that exact build, and replacing another game's `libscid_sdk.so` breaks it. It also refuses if Android reports an install folder that belongs to a different package.
 - Buttons: **Inject menu**, **Check status** (shows whether the injected menu is the one loaded), **Open game**, **Download latest menu** (fetches the newest menu builds from this branch), **Remove menu**.
 
 Build: `SDK=... ASSETS=... sh injector-app/build.sh out.apk` (see the script header for the tools it needs).
