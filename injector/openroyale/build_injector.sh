@@ -24,8 +24,8 @@ TC="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
 echo "[1/6] overlays + shims (arm, arm64)"
 ABI=armeabi-v7a bash "$ROOT/overlay/build.sh" "$W/or_menu_arm.so"
 ABI=arm64-v8a   bash "$ROOT/overlay/build.sh" "$W/or_menu_arm64.so"
-"$TC/armv7a-linux-androideabi23-clang" -O2 -fPIC -shared -nostdlib -Wl,-soname,libscidshim.so "$ROOT/injector/scid_shim.c" -o "$W/or_shim_arm.so"
-"$TC/aarch64-linux-android23-clang"    -O2 -fPIC -shared -nostdlib -Wl,-soname,libscidshim.so "$ROOT/injector/scid_shim.c" -o "$W/or_shim_arm64.so"
+"$TC/armv7a-linux-androideabi23-clang" -O2 -fPIC -shared -Wl,-soname,libscidshim.so "$ROOT/injector/scid_shim.c" -ldl -llog -o "$W/or_shim_arm.so"
+"$TC/aarch64-linux-android23-clang"    -O2 -fPIC -shared -Wl,-soname,libscidshim.so "$ROOT/injector/scid_shim.c" -ldl -llog -o "$W/or_shim_arm64.so"
 for s in or_shim_arm or_shim_arm64; do
   patchelf --add-needed libscid_sdk.so.orig "$W/$s.so"; patchelf --add-needed clashserverlua.so "$W/$s.so"
 done

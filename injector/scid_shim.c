@@ -1,22 +1,46 @@
 // Forwarding shim that replaces OpenROYALE's libscid_sdk.so.
 //
 // The game's libg.so has `DT_NEEDED libscid_sdk.so`. The injector renames the
-// real library to libscid_sdk.so.orig and drops this shim in its place. The
-// shim pulls in BOTH:
-//   * libscid_sdk.so.orig  — the real Supercell SCID SDK, so every symbol
-//     libg imports still resolves (unlike the Nulls build, which could stub the
-//     SDK because it was Nulls' own; OpenROYALE's is the genuine 1.5 MB SDK);
-//   * clashserverlua.so    — our overlay, loaded by the dynamic linker.
-// Both DT_NEEDED entries, plus a distinct SONAME (libscidshim.so), are set with
-// patchelf after compiling (see build_openroyale_injector.sh). The distinct
-// soname is essential: if the shim kept the soname "libscid_sdk.so", the linker
-// would treat the real .orig (whose soname is also "libscid_sdk.so") as already
-// loaded and never map it, so libg's SCID symbols would go unresolved.
-//
-// No code runs here; the two NEEDED entries do all the work at load time, which
-// matters because libg is BIND_NOW (symbols must resolve before any constructor
-// runs, so a dlopen-in-constructor would be too late).
+// real library to libscid_sdk.so.orig and drops this shim in its place, which:
+//   * forwards every SCID symbol libg imports — the real SDK is pulled in as
+//     libscid_sdk.so.orig via our DT_NEEDED (added with patchelf), and a
+//     distinct SONAME (libscidshim.so) keeps the linker from treating the two
+//     as the same library and dropping .orig;
+//   * loads our overlay — clashserverlua.so is also a DT_NEEDED;
+//   * forwards JNI_OnLoad to the real SDK. The app loads libscid_sdk.so through
+//     System.loadLibrary, so the Java runtime calls OUR JNI_OnLoad. The real
+//     SCID SDK registers its native methods / caches classes in its own
+//     JNI_OnLoad; if we don't call it, the game later invokes a JNI method on a
+//     class that was never cached and ART aborts ("java_class == null in
+//     GetStaticMethodID"). We resolve the real library beside us (.orig) and
+//     chain to its JNI_OnLoad on the same (class-loader-bearing) thread.
 
-// A single exported symbol keeps the dynamic symbol table non-empty and the
-// file unambiguously a shared object.
-__attribute__((visibility("default"))) int __openroyale_scid_shim(void) { return 0; }
+#include <android/log.h>
+#include <dlfcn.h>
+#include <jni.h>
+#include <stdio.h>
+
+#define LOG(...) __android_log_print(ANDROID_LOG_INFO, "ORoyaleOverlay", __VA_ARGS__)
+
+__attribute__((visibility("default"))) jint JNI_OnLoad(JavaVM* vm, void* reserved) {
+  Dl_info info;
+  if (dladdr((void*)JNI_OnLoad, &info) && info.dli_fname) {
+    char orig[1024];
+    snprintf(orig, sizeof orig, "%s.orig", info.dli_fname);  // libscid_sdk.so.orig, same dir
+    void* h = dlopen(orig, RTLD_NOW | RTLD_NOLOAD);          // already loaded via DT_NEEDED
+    if (!h) h = dlopen(orig, RTLD_NOW);
+    if (h) {
+      typedef jint (*onload_t)(JavaVM*, void*);
+      onload_t real = (onload_t)dlsym(h, "JNI_OnLoad");
+      if (real) {
+        LOG("scid shim: forwarding JNI_OnLoad to %s", orig);
+        jint v = real(vm, reserved);
+        return v >= JNI_VERSION_1_6 ? v : JNI_VERSION_1_6;
+      }
+      LOG("scid shim: real SDK has no JNI_OnLoad (ok)");
+    } else {
+      LOG("scid shim: could not open %s: %s", orig, dlerror());
+    }
+  }
+  return JNI_VERSION_1_6;
+}
