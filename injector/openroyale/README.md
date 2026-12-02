@@ -7,14 +7,17 @@ hardcoded target was made dynamic.
 
 ## Profiles
 
-Four buttons select a profile; the package box below is always editable.
+Four buttons select a profile; the package box below is always editable. The
+**ABI is detected from the installed game** at inject time (by which
+`lib/<abi>/libg.so` exists), and the matching binaries go into that dir — so it
+works whether the game is 32-bit (`lib/arm`) or 64-bit (`lib/arm64`).
 
-| Button | ABI | Menu installed | Default package |
+| Button | Menu installed | ABI | Default package |
 |---|---|---|---|
-| **OpenROYALE** | arm (32-bit) | our overlay | `OPEN.ROYALE.clashroyale` |
-| **Nulls** | arm64 | Nulls menu (reference build) | `nullsroyale.rel.free` |
-| **Nulls v2** | arm64 | Nulls menu (this repo's patched build) | `nullsroyale.rel.free` |
-| **Custom** | arm (32-bit) | our overlay (OpenROYALE menu) | *(you type it)* |
+| **OpenROYALE** | our overlay (ships arm + arm64) | auto | `OPEN.ROYALE.clashroyale` |
+| **Nulls** | Nulls menu (reference build) | arm64 | `nullsroyale.rel.free` |
+| **Nulls v2** | Nulls menu (this repo's patched build) | arm64 | `nullsroyale.rel.free` |
+| **Custom** | our overlay (OpenROYALE menu) | auto | *(you type it)* |
 
 So **other packages of the same modded server** work: pick a profile, type the
 package, Inject. The **Custom** profile uses the OpenROYALE menu with whatever

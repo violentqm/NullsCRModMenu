@@ -1,60 +1,54 @@
 #!/usr/bin/env bash
-# Build the multi-target OpenRoyaleInjector.apk.
+# Build the multi-target, ABI-aware OpenRoyaleInjector.apk.
 #
-# This rewrites the Nulls injector's MainActivity in Java (src/) to add a
-# runtime profile picker — OpenROYALE (arm32), Nulls, Nulls v2 (both arm64),
-# and Custom (OpenROYALE menu + typed package) — while keeping the original
-# root companion-shim injection mechanism. The app's manifest and resources are
-# reused from the reference APK; only classes.dex and the bundled payloads are
-# replaced.
+# MainActivity (src/) has a runtime profile picker — OpenROYALE, Nulls, Nulls v2,
+# Custom — and detects the installed game's ABI (arm/arm64) at inject time,
+# installing the matching menu + shim into the right lib/<abi> dir. Mechanism is
+# the original root companion-shim; manifest/resources are reused from REF_APK.
 #
 # Payloads bundled (assets/):
-#   or_menu.so      arm32 overlay            (overlay/build.sh)
-#   or_shim.so      arm32 forwarding shim    (injector/scid_shim.c)
-#   nulls_a_menu.so arm64 Nulls menu         (REF_APK assets/clashserverlua.so)
-#   nulls_b_menu.so arm64 Nulls menu, v2     (patched/lib/arm64-v8a/clashserverlua.so)
-#   nulls_shim.so   arm64 stub shim          (REF_APK assets/libscid_sdk.so)
+#   or_menu_arm.so / or_menu_arm64.so    our overlay, both ABIs   (overlay/build.sh)
+#   or_shim_arm.so / or_shim_arm64.so    forwarding shim, both    (injector/scid_shim.c)
+#   nulls_a_menu.so                      arm64 Nulls menu         (REF_APK)
+#   nulls_b_menu.so                      arm64 Nulls menu v2      (patched/lib/arm64-v8a/…)
+#   nulls_shim.so                        arm64 Nulls stub shim    (REF_APK)
 #
-# Requirements (env):
-#   REF_APK=/path/NullsMenuInjector.apk   (manifest + resources + arm64 Nulls payloads)
-#   ANDROID_NDK=/path/android-ndk-r27c
-#   ANDROID_JAR=/path/android.jar         (any recent platform)
-#   D8_JAR=/path/r8.jar                   (D8; recent r8, build-tools' d8 8.2 has a bug)
-#   APKSIG_JAR=/path/apksig-8.7.3.jar
-#   KEYSTORE=...  (PKCS12 storepass "android" alias "mod"; auto-created if unset)
+# Requirements (env): REF_APK, ANDROID_NDK, ANDROID_JAR, D8_JAR (recent r8.jar),
+# APKSIG_JAR, optional KEYSTORE (PKCS12 storepass "android" alias "mod").
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 : "${REF_APK:?}"; : "${ANDROID_NDK:?}"; : "${ANDROID_JAR:?}"; : "${D8_JAR:?}"; : "${APKSIG_JAR:?}"
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
-CC="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi23-clang"
+TC="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
 
-echo "[1/6] arm32 overlay + forwarding shim"
-bash "$ROOT/overlay/build.sh" "$W/or_menu.so"
-"$CC" -O2 -fPIC -shared -nostdlib -Wl,-soname,libscidshim.so "$ROOT/injector/scid_shim.c" -o "$W/or_shim.so"
-patchelf --add-needed libscid_sdk.so.orig "$W/or_shim.so"
-patchelf --add-needed clashserverlua.so   "$W/or_shim.so"
+echo "[1/6] overlays + shims (arm, arm64)"
+ABI=armeabi-v7a bash "$ROOT/overlay/build.sh" "$W/or_menu_arm.so"
+ABI=arm64-v8a   bash "$ROOT/overlay/build.sh" "$W/or_menu_arm64.so"
+"$TC/armv7a-linux-androideabi23-clang" -O2 -fPIC -shared -nostdlib -Wl,-soname,libscidshim.so "$ROOT/injector/scid_shim.c" -o "$W/or_shim_arm.so"
+"$TC/aarch64-linux-android23-clang"    -O2 -fPIC -shared -nostdlib -Wl,-soname,libscidshim.so "$ROOT/injector/scid_shim.c" -o "$W/or_shim_arm64.so"
+for s in or_shim_arm or_shim_arm64; do
+  patchelf --add-needed libscid_sdk.so.orig "$W/$s.so"; patchelf --add-needed clashserverlua.so "$W/$s.so"
+done
 
 echo "[2/6] arm64 Nulls payloads"
-unzip -o -q "$REF_APK" assets/clashserverlua.so assets/libscid_sdk.so AndroidManifest.xml resources.arsc -d "$W/ref"
+unzip -o -q "$REF_APK" assets/clashserverlua.so assets/libscid_sdk.so -d "$W/ref"
 cp "$W/ref/assets/clashserverlua.so" "$W/nulls_a_menu.so"
 cp "$W/ref/assets/libscid_sdk.so"    "$W/nulls_shim.so"
 cp "$ROOT/patched/lib/arm64-v8a/clashserverlua.so" "$W/nulls_b_menu.so"
 
 echo "[3/6] compile MainActivity.java"
 mkdir -p "$W/classes"
-javac -g:none -cp "$ANDROID_JAR" -source 8 -target 8 -d "$W/classes" \
-    "$HERE/src/com/nullsmod/injector/MainActivity.java"
+javac -g:none -cp "$ANDROID_JAR" -source 8 -target 8 -d "$W/classes" "$HERE/src/com/nullsmod/injector/MainActivity.java"
 
 echo "[4/6] dex"
-java -cp "$D8_JAR" com.android.tools.r8.D8 --min-api 26 --lib "$ANDROID_JAR" \
-    --output "$W" $(find "$W/classes" -name '*.class')
+java -cp "$D8_JAR" com.android.tools.r8.D8 --min-api 26 --lib "$ANDROID_JAR" --output "$W" $(find "$W/classes" -name '*.class')
 
 echo "[5/6] package (reuse reference manifest + resources)"
 python3 -I - "$REF_APK" "$W/unsigned.apk" "$W" <<'PY'
 import zipfile,sys,os
 src,out,W=sys.argv[1:4]
 keep={'AndroidManifest.xml','resources.arsc'}
-assets=['or_menu.so','or_shim.so','nulls_a_menu.so','nulls_b_menu.so','nulls_shim.so']
+assets=['or_menu_arm.so','or_menu_arm64.so','or_shim_arm.so','or_shim_arm64.so','nulls_a_menu.so','nulls_b_menu.so','nulls_shim.so']
 zin=zipfile.ZipFile(src); zout=zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED)
 for zi in zin.infolist():
     if zi.filename in keep:

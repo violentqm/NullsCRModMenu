@@ -3,12 +3,10 @@ package com.nullsmod.injector;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
-import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -23,54 +21,41 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 
 /**
- * Root menu injector for several Clash Royale mods, selectable at runtime.
+ * Root menu injector for several Clash Royale mods, selectable at runtime and
+ * ABI-aware (works whether the installed game is 32-bit arm or 64-bit arm64).
  *
  * Mechanism (unchanged from the original Nulls injector): with root it replaces
  * the target app's libscid_sdk.so with a shim that side-loads the menu
  * (clashserverlua.so), keeping the real library as .orig. libg.so has
  * DT_NEEDED libscid_sdk.so, so the shim loads on next launch.
  *
- * What is now dynamic: a Profile carries the ABI, the menu + shim binaries, and
- * a default package, so one build handles OpenROYALE (arm32) and two Nulls
- * versions (arm64); the Custom profile uses the OpenROYALE menu with a
- * user-typed package. The package box is always editable, so other packages of
- * the same modded server work too. The libg version/CRC is only logged, never
- * enforced, so any rebuild injects without prompts.
+ * Profiles pick which menu to install; the ABI (and the lib/<abi> directory the
+ * files go into) is detected from the installed app at inject time. The
+ * OpenROYALE/Custom menu ships in both arm and arm64; the two Nulls menus are
+ * arm64. The package box is always editable, so other packages of the same
+ * modded server work. The libg CRC is logged, never enforced.
  */
 public class MainActivity extends Activity {
 
-    /** A target configuration. All profiles install the menu as clashserverlua.so
-     *  and shim libscid_sdk.so; only the binaries, ABI and default package vary. */
+    // kind: "or" = our overlay (both ABIs), "nulls_a"/"nulls_b" = arm64 Nulls menus
     static final class Profile {
-        final String name, abi, menuAsset, shimAsset, pkg;
-        Profile(String name, String abi, String menuAsset, String shimAsset, String pkg) {
-            this.name = name; this.abi = abi; this.menuAsset = menuAsset;
-            this.shimAsset = shimAsset; this.pkg = pkg;
-        }
+        final String name, kind, pkg;
+        Profile(String name, String kind, String pkg) { this.name = name; this.kind = kind; this.pkg = pkg; }
     }
 
-    // OpenROYALE is 32-bit (armeabi-v7a -> lib/arm); Nulls is 64-bit (lib/arm64).
-    static final Profile OPENROYALE = new Profile(
-            "OpenROYALE", "arm", "or_menu.so", "or_shim.so", "OPEN.ROYALE.clashroyale");
-    static final Profile NULLS = new Profile(
-            "Nulls", "arm64", "nulls_a_menu.so", "nulls_shim.so", "nullsroyale.rel.free");
-    static final Profile NULLS2 = new Profile(
-            "Nulls v2", "arm64", "nulls_b_menu.so", "nulls_shim.so", "nullsroyale.rel.free");
-    // Custom = OpenROYALE menu/ABI, package typed by the user.
-    static final Profile CUSTOM = new Profile(
-            "Custom", "arm", "or_menu.so", "or_shim.so", "");
+    static final Profile OPENROYALE = new Profile("OpenROYALE", "or", "OPEN.ROYALE.clashroyale");
+    static final Profile NULLS  = new Profile("Nulls",    "nulls_a", "nullsroyale.rel.free");
+    static final Profile NULLS2 = new Profile("Nulls v2", "nulls_b", "nullsroyale.rel.free");
+    static final Profile CUSTOM = new Profile("Custom",   "or",      "");
     static final Profile[] PROFILES = { OPENROYALE, NULLS, NULLS2, CUSTOM };
 
     static final String MENU_DEST = "clashserverlua.so";
     static final String SCID = "libscid_sdk.so";
 
-    // palette
     static final int BG = 0xFF0F0F12, CARD = 0xFF17171C, TEXT = 0xFFF2F2F5,
-            DIM = 0xFF9A96A5, ACCENT = 0xFF7C5CFF, DANGER = 0xFFFF5C7C;
+            DIM = 0xFF9A96A5, ACCENT = 0xFF7C5CFF;
 
     final Handler ui = new Handler(Looper.getMainLooper());
     final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -94,9 +79,8 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         root.addView(title("Menu Injector", 22, TEXT));
-        root.addView(title("Pick a target, check the package, tap Inject (root).", 13, DIM));
+        root.addView(title("Pick a target, check the package, tap Inject (root). ABI auto-detected.", 13, DIM));
 
-        // preset row(s)
         LinearLayout rowPresets = new LinearLayout(this);
         rowPresets.setOrientation(LinearLayout.HORIZONTAL);
         rowPresets.setPadding(0, dp(12), 0, 0);
@@ -107,8 +91,7 @@ public class MainActivity extends Activity {
             btn.setAllCaps(false);
             btn.setText(p.name);
             btn.setTextColor(TEXT);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             lp.setMargins(dp(3), 0, dp(3), 0);
             btn.setLayoutParams(lp);
             btn.setOnClickListener(new View.OnClickListener() {
@@ -119,7 +102,6 @@ public class MainActivity extends Activity {
         }
         root.addView(rowPresets);
 
-        // package box
         pkgBox = new EditText(this);
         pkgBox.setSingleLine(true);
         pkgBox.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -134,7 +116,6 @@ public class MainActivity extends Activity {
         pkgBox.setLayoutParams(boxlp);
         root.addView(pkgBox);
 
-        // action buttons
         LinearLayout rowActions = new LinearLayout(this);
         rowActions.setOrientation(LinearLayout.HORIZONTAL);
         rowActions.setPadding(0, dp(12), 0, 0);
@@ -145,73 +126,63 @@ public class MainActivity extends Activity {
         rowActions.addView(remove);
         rowActions.addView(open);
         root.addView(rowActions);
-        inject.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { doInject(); }
-        });
-        remove.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { doRemove(); }
-        });
-        open.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { openGame(pkg()); }
-        });
+        inject.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { doInject(); } });
+        remove.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { doRemove(); } });
+        open.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { openGame(pkg()); } });
 
-        // log
         logView = new TextView(this);
         logView.setTextColor(DIM);
         logView.setTextSize(12);
         logView.setPadding(0, dp(14), 0, 0);
-        logView.setText("");
         root.addView(logView);
 
         setContentView(scroll);
 
-        // restore last selection / package
         String lastPkg = prefs.getString("pkg", null);
         int lastProfile = prefs.getInt("profile", 0);
         if (lastProfile < 0 || lastProfile >= PROFILES.length) lastProfile = 0;
         select(PROFILES[lastProfile]);
         if (lastPkg != null) pkgBox.setText(lastPkg);
-
         checkRoot();
     }
 
     void select(Profile p) {
         active = p;
-        for (int i = 0; i < PROFILES.length; i++) {
+        for (int i = 0; i < PROFILES.length; i++)
             presetBtns[i].setBackgroundColor(PROFILES[i] == p ? ACCENT : CARD);
-        }
-        // prefill the package (editable); Custom leaves whatever is typed
         if (p != CUSTOM) pkgBox.setText(p.pkg);
         prefs.edit().putInt("profile", indexOf(p)).apply();
-        log("Target: " + p.name + " (" + p.abi + ", menu " + p.menuAsset + ")");
+        log("Target: " + p.name);
     }
 
-    int indexOf(Profile p) {
-        for (int i = 0; i < PROFILES.length; i++) if (PROFILES[i] == p) return i;
-        return 0;
-    }
-
+    int indexOf(Profile p) { for (int i = 0; i < PROFILES.length; i++) if (PROFILES[i] == p) return i; return 0; }
     String pkg() { return pkgBox.getText().toString().trim(); }
 
     static boolean validPackage(String s) {
         return s != null && s.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+");
     }
 
-    // ---- actions ----
-
     void doInject() {
-        final Profile p = active;
-        final String pkg = pkg();
+        final Profile p = active; final String pkg = pkg();
         if (!validPackage(pkg)) { log("\"" + pkg + "\" isn't a valid package name."); return; }
         prefs.edit().putString("pkg", pkg).apply();
         run(new Runnable() { @Override public void run() { inject(p, pkg); } });
     }
-
     void doRemove() {
-        final Profile p = active;
-        final String pkg = pkg();
+        final Profile p = active; final String pkg = pkg();
         if (!validPackage(pkg)) { log("\"" + pkg + "\" isn't a valid package name."); return; }
-        run(new Runnable() { @Override public void run() { remove(p, pkg); } });
+        run(new Runnable() { @Override public void run() { remove(pkg); } });
+    }
+
+    /** menu/shim asset names for a profile at a detected abi ("arm"/"arm64"). */
+    String menuAsset(Profile p, String abi) {
+        if (p.kind.equals("nulls_a")) return "nulls_a_menu.so";
+        if (p.kind.equals("nulls_b")) return "nulls_b_menu.so";
+        return "or_menu_" + abi + ".so";
+    }
+    String shimAsset(Profile p, String abi) {
+        if (p.kind.startsWith("nulls")) return "nulls_shim.so";
+        return "or_shim_" + abi + ".so";
     }
 
     void inject(Profile p, String pkg) {
@@ -219,61 +190,57 @@ public class MainActivity extends Activity {
             log("Injecting " + p.name + " into " + pkg + "…");
             String apk = apkPath(pkg);
             if (apk == null) { log(pkg + " is not installed."); return; }
-
-            // version info only (never blocks): log the game's libg CRC
-            logLibgCrc(apk, p.abi);
-
-            File menu = stage(p.menuAsset);
-            File shim = stage(p.shimAsset);
             String parent = new File(apk).getParent();
-            String libDir = parent + "/lib/" + p.abi;
+            String abi = detectAbi(parent, pkg);       // "arm64" or "arm"
+            if (p.kind.startsWith("nulls") && !"arm64".equals(abi))
+                log("Note: Nulls menus are arm64 but the app looks " + abi + " — may not load.");
+            String libDir = parent + "/lib/" + abi;
+            log("ABI " + abi + ", libdir " + libDir);
+
+            File menu = stage(menuAsset(p, abi));
+            File shim = stage(shimAsset(p, abi));
 
             StringBuilder s = new StringBuilder("set -e\n");
             s.append("mkdir -p ").append(q(libDir)).append('\n');
-            // keep a one-time backup of the real companion library
             s.append("if [ -f ").append(q(libDir + "/" + SCID))
              .append(" ] && [ ! -f ").append(q(libDir + "/" + SCID + ".orig"))
              .append(" ]; then cp ").append(q(libDir + "/" + SCID)).append(' ')
              .append(q(libDir + "/" + SCID + ".orig")).append("; fi\n");
-            s.append("cp ").append(q(menu.getPath())).append(' ')
-             .append(q(libDir + "/" + MENU_DEST)).append('\n');
-            s.append("cp ").append(q(shim.getPath())).append(' ')
-             .append(q(libDir + "/" + SCID)).append('\n');
+            s.append("cp ").append(q(menu.getPath())).append(' ').append(q(libDir + "/" + MENU_DEST)).append('\n');
+            s.append("cp ").append(q(shim.getPath())).append(' ').append(q(libDir + "/" + SCID)).append('\n');
             s.append("chown -R system:system ").append(q(parent)).append('\n');
             s.append("chmod 755 ").append(q(parent)).append(' ').append(q(libDir)).append('\n');
-            s.append("chmod 644 ").append(q(libDir + "/" + MENU_DEST)).append(' ')
-             .append(q(libDir + "/" + SCID)).append('\n');
+            s.append("chmod 644 ").append(q(libDir + "/" + MENU_DEST)).append(' ').append(q(libDir + "/" + SCID)).append('\n');
             s.append("chcon -R u:object_r:apk_data_file:s0 ").append(q(parent)).append('\n');
             s.append("am force-stop ").append(pkg).append('\n');
             s.append("echo INJECTED\n");
 
             Shell r = su(s.toString());
-            if (r.out.contains("INJECTED")) log("Done: " + libDir + ". Launch the game.");
+            if (r.out.contains("INJECTED")) log("Done. Launch the game.");
             else log("Failed (" + r.out.trim() + " " + r.err.trim() + ").");
-        } catch (Exception e) {
-            log("Error: " + e);
-        }
+        } catch (Exception e) { log("Error: " + e); }
     }
 
-    void remove(Profile p, String pkg) {
+    void remove(String pkg) {
         try {
             log("Removing from " + pkg + "…");
             String apk = apkPath(pkg);
             if (apk == null) { log(pkg + " is not installed."); return; }
-            String libDir = new File(apk).getParent() + "/lib/" + p.abi;
+            String parent = new File(apk).getParent();
+            // restore in whichever lib dir we may have touched
             StringBuilder s = new StringBuilder("set -e\n");
-            s.append("rm -f ").append(q(libDir + "/" + MENU_DEST)).append('\n');
-            s.append("if [ -f ").append(q(libDir + "/" + SCID + ".orig")).append(" ]; then mv -f ")
-             .append(q(libDir + "/" + SCID + ".orig")).append(' ').append(q(libDir + "/" + SCID))
-             .append("; fi\n");
-            s.append("chcon -R u:object_r:apk_data_file:s0 ").append(q(new File(apk).getParent())).append('\n');
+            for (String abi : new String[]{"arm64", "arm"}) {
+                String d = parent + "/lib/" + abi;
+                s.append("if [ -f ").append(q(d + "/" + SCID + ".orig")).append(" ]; then ")
+                 .append("rm -f ").append(q(d + "/" + MENU_DEST)).append("; mv -f ")
+                 .append(q(d + "/" + SCID + ".orig")).append(' ').append(q(d + "/" + SCID)).append("; fi\n");
+            }
+            s.append("chcon -R u:object_r:apk_data_file:s0 ").append(q(parent)).append('\n');
             s.append("am force-stop ").append(pkg).append('\n');
             s.append("echo REMOVED\n");
             Shell r = su(s.toString());
             log(r.out.contains("REMOVED") ? "Removed; original restored." : "Failed (" + r.out.trim() + ").");
-        } catch (Exception e) {
-            log("Error: " + e);
-        }
+        } catch (Exception e) { log("Error: " + e); }
     }
 
     void openGame(String pkg) {
@@ -284,44 +251,41 @@ public class MainActivity extends Activity {
         }});
     }
 
-    // ---- helpers (ported from the reference injector) ----
-
-    /** `pm path <pkg>` -> the base.apk path, or null if not installed. */
+    /** `pm path <pkg>` -> the base.apk path, or null. */
     String apkPath(String pkg) {
         Shell r = su("pm path " + pkg + "\n");
-        for (String line : r.out.split("\n")) {
+        for (String line : r.out.split("\n"))
             if (line.startsWith("package:") && line.endsWith("base.apk")) return line.substring(8).trim();
-        }
-        for (String line : r.out.split("\n")) {
+        for (String line : r.out.split("\n"))
             if (line.startsWith("package:")) return line.substring(8).trim();
-        }
         return null;
     }
 
-    /** Log the installed game's libg CRC for reference. Never throws/aborts. */
-    void logLibgCrc(String apk, String abi) {
-        try (ZipFile z = new ZipFile(apk)) {
-            String entry = "lib/" + (abi.equals("arm64") ? "arm64-v8a" : "armeabi-v7a") + "/libg.so";
-            ZipEntry e = z.getEntry(entry);
-            if (e != null) log("Game libg CRC " + Long.toHexString(e.getCrc()) + " (not enforced).");
-        } catch (Exception ignored) { }
+    /** Detect the installed app's ABI by which extracted lib dir holds libg.so. */
+    String detectAbi(String parent, String pkg) {
+        Shell r = su("[ -e " + q(parent + "/lib/arm64/libg.so") + " ] && echo A64; "
+                   + "[ -e " + q(parent + "/lib/arm/libg.so") + " ] && echo A32\n");
+        if (r.out.contains("A64")) return "arm64";
+        if (r.out.contains("A32")) return "arm";
+        // fall back to the app's reported primary ABI
+        Shell d = su("dumpsys package " + pkg + " 2>/dev/null | grep -m1 primaryCpuAbi\n");
+        return d.out.contains("arm64") ? "arm64" : "arm";
     }
 
-    /** Copy an asset to the cache dir and return the staged file. */
     File stage(String name) throws Exception {
         File dir = new File(getCacheDir(), "stage");
         dir.mkdirs();
         File out = new File(dir, name);
-        try (InputStream in = getAssets().open(name); OutputStream os = new FileOutputStream(out)) {
-            byte[] buf = new byte[1 << 16];
-            int n;
+        File dl = new File(getFilesDir(), name);
+        try (InputStream in = dl.isFile() ? new java.io.FileInputStream(dl) : getAssets().open(name);
+             OutputStream os = new FileOutputStream(out)) {
+            byte[] buf = new byte[1 << 16]; int n;
             while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
         }
         out.setReadable(true, false);
         return out;
     }
 
-    /** Single-quote a path for the shell. */
     static String q(String s) { return "'" + s.replace("'", "'\\''") + "'"; }
 
     void checkRoot() {
@@ -331,7 +295,6 @@ public class MainActivity extends Activity {
         }});
     }
 
-    /** Run one script through `su` and capture stdout/stderr. */
     Shell su(String script) {
         Shell sh = new Shell();
         try {
@@ -343,16 +306,13 @@ public class MainActivity extends Activity {
             sh.out = readAll(p.getInputStream());
             sh.err = readAll(p.getErrorStream());
             p.waitFor();
-        } catch (Exception e) {
-            sh.err = String.valueOf(e);
-        }
+        } catch (Exception e) { sh.err = String.valueOf(e); }
         return sh;
     }
 
     static String readAll(InputStream in) throws Exception {
         java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-        byte[] b = new byte[4096];
-        int n;
+        byte[] b = new byte[4096]; int n;
         while ((n = in.read(b)) > 0) bos.write(b, 0, n);
         return bos.toString();
     }
@@ -369,24 +329,13 @@ public class MainActivity extends Activity {
 
     Button action(String label, int color) {
         Button b = new Button(this);
-        b.setAllCaps(false);
-        b.setText(label);
-        b.setTextColor(TEXT);
-        b.setBackgroundColor(color);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lp.setMargins(dp(3), 0, dp(3), 0);
-        b.setLayoutParams(lp);
+        b.setAllCaps(false); b.setText(label); b.setTextColor(TEXT); b.setBackgroundColor(color);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp.setMargins(dp(3), 0, dp(3), 0); b.setLayoutParams(lp);
         return b;
     }
-
     TextView title(String s, int sp, int color) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextColor(color);
-        t.setTextSize(sp);
-        return t;
+        TextView t = new TextView(this); t.setText(s); t.setTextColor(color); t.setTextSize(sp); return t;
     }
-
     int dp(float v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
 }

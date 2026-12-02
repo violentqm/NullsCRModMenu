@@ -1,30 +1,31 @@
 #!/usr/bin/env bash
-# Build libmodmenu.so (the injected ImGui overlay) for armeabi-v7a.
+# Build libmodmenu.so (the injected ImGui overlay).
 #
-# Usage: ANDROID_NDK=/path/to/android-ndk-r27c overlay/build.sh [out.so]
-# Default output: overlay/build/libmodmenu.so
+# Usage: ANDROID_NDK=/path/ndk ABI=armeabi-v7a|arm64-v8a overlay/build.sh [out.so]
+# Default ABI armeabi-v7a; default output overlay/build/libmodmenu-<abi>.so
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-OUT="${1:-$HERE/build/libmodmenu.so}"
-API="${API:-23}"                       # keep low for broad device coverage
+ABI="${ABI:-armeabi-v7a}"
+OUT="${1:-$HERE/build/libmodmenu-$ABI.so}"
+API="${API:-23}"
 NDK="${ANDROID_NDK:-${ANDROID_NDK_HOME:-}}"
-[ -n "$NDK" ] || { echo "set ANDROID_NDK to your NDK root"; exit 1; }
+[ -n "$NDK" ] || { echo "set ANDROID_NDK"; exit 1; }
 
-CXX="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi${API}-clang++"
-STRIP="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+TCBIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+case "$ABI" in
+  armeabi-v7a) CXX="$TCBIN/armv7a-linux-androideabi${API}-clang++"; GLES="-lGLESv2" ;;
+  arm64-v8a)   CXX="$TCBIN/aarch64-linux-android${API}-clang++";    GLES="-lGLESv2" ;;
+  *) echo "unknown ABI $ABI"; exit 1 ;;
+esac
+STRIP="$TCBIN/llvm-strip"
 [ -x "$CXX" ] || { echo "compiler not found: $CXX"; exit 1; }
 
 IM="$HERE/third_party/imgui"
 mkdir -p "$(dirname "$OUT")"
-
 SRC=(
-  "$HERE/src/overlay.cpp"
-  "$HERE/src/got_hook.cpp"
-  "$IM/imgui.cpp"
-  "$IM/imgui_draw.cpp"
-  "$IM/imgui_tables.cpp"
-  "$IM/imgui_widgets.cpp"
+  "$HERE/src/overlay.cpp" "$HERE/src/got_hook.cpp"
+  "$IM/imgui.cpp" "$IM/imgui_draw.cpp" "$IM/imgui_tables.cpp" "$IM/imgui_widgets.cpp"
   "$IM/backends/imgui_impl_opengl3.cpp"
 )
 
@@ -36,9 +37,9 @@ SRC=(
   "${SRC[@]}" \
   -shared -Wl,-soname,libmodmenu.so -Wl,--gc-sections -Wl,--no-undefined \
   -static-libstdc++ \
-  -lEGL -lGLESv2 -llog -landroid \
+  -lEGL $GLES -llog -landroid \
   -o "$OUT"
 
 "$STRIP" "$OUT" || true
-echo "built $OUT"
+echo "built $OUT ($ABI)"
 ls -la "$OUT"
