@@ -266,16 +266,22 @@ public class MainActivity extends Activity {
         final String pkg = pkg();
         run(new Runnable() { @Override public void run() {
             String out = "/sdcard/Download/OpenRoyaleCrash.txt";
+            String P = validPackage(pkg) ? pkg : "";
             StringBuilder s = new StringBuilder();
             s.append("{ echo '== when =='; date;");
             s.append(" echo '== device =='; getprop ro.product.model; getprop ro.build.version.release; getprop ro.product.cpu.abi;");
-            s.append(" echo; echo '== overlay log (ORoyaleOverlay) =='; logcat -d -s ORoyaleOverlay 2>/dev/null | tail -n 200;");
-            s.append(" echo; echo '== crash buffer =='; logcat -b crash -d 2>/dev/null | tail -n 400;");
-            s.append(" echo; echo '== native crash lines (main) =='; logcat -d 2>/dev/null | grep -aE 'ORoyaleOverlay|clashserverlua|libmodmenu|libscid|Fatal signal|DEBUG|libc : |backtrace:| pc 00| pc 0000' | tail -n 300;");
-            s.append(" echo; echo '== newest tombstone =='; t=$(ls -t /data/tombstones/ 2>/dev/null | grep -v '\\.pb$' | head -1); echo \"file=$t\"; sed -n '1,220p' /data/tombstones/$t 2>/dev/null;");
-            if (validPackage(pkg)) s.append(" echo; echo '== dropbox (ANR/crash) =='; dumpsys dropbox --print 2>/dev/null | grep -aA2 '" + pkg + "' | tail -n 60;");
+            s.append(" echo \"== target == ").append(P).append("\";");
+            // the overlay/shim's own persistent log (survives logcat rotation)
+            s.append(" echo; echo '== overlay file log =='; cat /data/data/").append(P).append("/oroyale_overlay.log 2>/dev/null | tail -n 200;");
+            s.append(" echo; echo '== overlay logcat =='; logcat -d -s ORoyaleOverlay 2>/dev/null | tail -n 120;");
+            // Java crashes (no tombstone) + native signals
+            s.append(" echo; echo '== crash buffer =='; logcat -b crash -d 2>/dev/null | tail -n 300;");
+            s.append(" echo; echo '== AndroidRuntime / signals (main) =='; logcat -d 2>/dev/null | grep -aE 'AndroidRuntime|FATAL EXCEPTION|Fatal signal|ORoyaleOverlay|clashserverlua|libscid|beginning of crash' | tail -n 200;");
+            // newest tombstone whose text actually names the target package
+            s.append(" echo; echo '== matching tombstone =='; for f in $(ls -t /data/tombstones/ 2>/dev/null | grep -v '\\.pb$'); do");
+            s.append(" if grep -qa '").append(P).append("' /data/tombstones/$f 2>/dev/null; then echo \"file=$f\"; sed -n '1,140p' /data/tombstones/$f; break; fi; done;");
             s.append(" } 2>&1 | tee ").append(q(out)).append(" >/dev/null; chmod 644 ").append(q(out)).append("; cat ").append(q(out)).append('\n');
-            log("Collecting crash log…");
+            log("Collecting crash log for " + (P.isEmpty() ? "(enter a package!)" : P) + "…");
             Shell r = su(s.toString());
             String o = r.out == null ? "" : r.out;
             log("Saved to " + out + " (" + o.length() + " bytes). Send me that file.");

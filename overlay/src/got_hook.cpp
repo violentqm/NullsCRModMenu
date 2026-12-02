@@ -6,12 +6,20 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <cstdio>
 #include <cstring>
 #include <string>
 
 #include <android/log.h>
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "ORoyaleOverlay", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "ORoyaleOverlay", __VA_ARGS__)
+extern "C" void ORoyaleFileLog(const char*);  // defined in overlay.cpp
+#define LOGI(...)                                                       \
+  do {                                                                  \
+    char _b[256];                                                       \
+    snprintf(_b, sizeof _b, __VA_ARGS__);                               \
+    __android_log_print(ANDROID_LOG_INFO, "ORoyaleOverlay", "%s", _b);  \
+    ORoyaleFileLog(_b);                                                 \
+  } while (0)
+#define LOGW(...) LOGI(__VA_ARGS__)
 
 // Works for armeabi-v7a (ELF32, REL, R_ARM_*) and arm64-v8a (ELF64, RELA,
 // R_AARCH64_*). The dynamic linker fills these GOT slots; we rewrite the one

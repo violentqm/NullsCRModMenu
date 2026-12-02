@@ -17,12 +17,37 @@
 
 #include <android/log.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <jni.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <unistd.h>
 
-#define LOG(...) __android_log_print(ANDROID_LOG_INFO, "ORoyaleOverlay", __VA_ARGS__)
+// Log to logcat and to /data/data/<pkg>/oroyale_overlay.log (same file the
+// overlay uses), so the timeline survives logcat rotation.
+static void slog(const char* fmt, ...) {
+  char buf[512];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  __android_log_print(ANDROID_LOG_INFO, "ORoyaleOverlay", "%s", buf);
+  int cf = open("/proc/self/cmdline", O_RDONLY);
+  if (cf >= 0) {
+    char cmd[256] = {0};
+    ssize_t r = read(cf, cmd, sizeof cmd - 1);
+    close(cf);
+    if (r > 0) {
+      char path[400];
+      snprintf(path, sizeof path, "/data/data/%s/oroyale_overlay.log", cmd);
+      int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+      if (fd >= 0) { dprintf(fd, "%s\n", buf); close(fd); }
+    }
+  }
+}
 
 __attribute__((visibility("default"))) jint JNI_OnLoad(JavaVM* vm, void* reserved) {
+  slog("scid shim: JNI_OnLoad entered");
   Dl_info info;
   if (dladdr((void*)JNI_OnLoad, &info) && info.dli_fname) {
     char orig[1024];
@@ -33,13 +58,14 @@ __attribute__((visibility("default"))) jint JNI_OnLoad(JavaVM* vm, void* reserve
       typedef jint (*onload_t)(JavaVM*, void*);
       onload_t real = (onload_t)dlsym(h, "JNI_OnLoad");
       if (real) {
-        LOG("scid shim: forwarding JNI_OnLoad to %s", orig);
+        slog("scid shim: forwarding JNI_OnLoad to %s", orig);
         jint v = real(vm, reserved);
+        slog("scid shim: real JNI_OnLoad returned %d", (int)v);
         return v >= JNI_VERSION_1_6 ? v : JNI_VERSION_1_6;
       }
-      LOG("scid shim: real SDK has no JNI_OnLoad (ok)");
+      slog("scid shim: real SDK has no JNI_OnLoad (ok)");
     } else {
-      LOG("scid shim: could not open %s: %s", orig, dlerror());
+      slog("scid shim: could not open %s: %s", orig, dlerror());
     }
   }
   return JNI_VERSION_1_6;

@@ -13,11 +13,14 @@
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <atomic>
+#include <cstdarg>
+#include <cstdio>
 #include <mutex>
 
 #include <android/log.h>
@@ -26,8 +29,47 @@
 #include "imgui.h"
 #include "backends/imgui_impl_opengl3.h"
 
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "ORoyaleOverlay", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "ORoyaleOverlay", __VA_ARGS__)
+// Persistent log: logcat gets flooded by the ROM (dumpsys spam) and rotates, so
+// also append to /data/data/<pkg>/oroyale_overlay.log (readable by the root
+// injector). got_hook.cpp calls ORoyaleFileLog too, so the file captures the
+// whole timeline up to a crash.
+extern "C" void ORoyaleFileLog(const char* line) {
+  static std::atomic<int> s_fd{-2};
+  int fd = s_fd.load();
+  if (fd == -2) {
+    int want = -1, cf = open("/proc/self/cmdline", O_RDONLY);
+    if (cf >= 0) {
+      char cmd[256] = {0};
+      ssize_t r = read(cf, cmd, sizeof cmd - 1);
+      close(cf);
+      if (r > 0) {
+        char path[400];
+        snprintf(path, sizeof path, "/data/data/%s/oroyale_overlay.log", cmd);
+        want = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+      }
+    }
+    int expected = -2;
+    if (!s_fd.compare_exchange_strong(expected, want)) {
+      if (want >= 0) close(want);
+      fd = s_fd.load();
+    } else {
+      fd = want;
+    }
+  }
+  if (fd >= 0) dprintf(fd, "%s\n", line);
+}
+
+static void olog(const char* fmt, ...) {
+  char buf[512];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  __android_log_print(ANDROID_LOG_INFO, "ORoyaleOverlay", "%s", buf);
+  ORoyaleFileLog(buf);
+}
+#define LOGI(...) olog(__VA_ARGS__)
+#define LOGW(...) olog(__VA_ARGS__)
 
 namespace {
 
