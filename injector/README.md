@@ -1,5 +1,11 @@
 # Root injector
 
+> **Primary build:** [`openroyale/`](openroyale) — the existing **Nulls Menu
+> Injector** app modified for OpenROYALE (the approach the user asked for: a
+> root app that swaps a companion library for a shim, keeping the stock game
+> installed). The prebuilt `openroyale/OpenRoyaleInjector.apk` is ready to
+> install. The `ptrace` injector below is an alternative kept for reference.
+
 Loads the overlay (`libmodmenu.so`) into the **already-installed, stock**
 OpenROYALE while it runs — no APK repackaging, no re-signing, no 1 GB rebuild.
 Requires **root** (`su`), because attaching to another app's process with
