@@ -193,7 +193,45 @@ public class MainActivity extends Activity {
         return "or_shim_" + abi + ".so";
     }
 
+    // OpenROYALE/Custom have anti-tamper that rejects a modified libscid_sdk.so,
+    // so they use runtime ptrace injection (no file change). Nulls has no such
+    // check, so it uses the companion-shim file swap.
     void inject(Profile p, String pkg) {
+        if (p.kind.equals("or")) runtimeInject(p, pkg);
+        else injectFileSwap(p, pkg);
+    }
+
+    /** Attach to the already-running game and load the overlay into it, without
+     *  modifying any existing lib (libscid_sdk.so is untouched). */
+    void runtimeInject(Profile p, String pkg) {
+        try {
+            String apk = apkPath(pkg);
+            if (apk == null) { log(pkg + " is not installed."); return; }
+            Shell pr = su("pidof " + pkg + "\n");
+            String pid = pr.out.trim().isEmpty() ? "" : pr.out.trim().split("\\s+")[0];
+            if (pid.isEmpty()) { log("Launch " + pkg + " first — runtime inject attaches to the live game."); return; }
+            String parent = new File(apk).getParent();
+            String abi = detectAbi(parent, pkg);
+            String libDir = parent + "/lib/" + abi;
+            String dst = libDir + "/" + MENU_DEST;
+            log("Runtime-injecting into " + pkg + " (pid " + pid + ", " + abi + ")…");
+            File menu = stage(menuAsset(p, abi));      // or_menu_<abi>.so
+            File inj = stage("inject_" + abi);         // ptrace injector binary
+            StringBuilder s = new StringBuilder("set -e\n");
+            // overlay goes in the app's own lib dir (permitted, non-writable load
+            // path) — NOT replacing libscid_sdk.so, so the integrity check is clean
+            s.append("cp ").append(q(menu.getPath())).append(' ').append(q(dst)).append('\n');
+            s.append("chown system:system ").append(q(dst)).append(" 2>/dev/null; chmod 0644 ").append(q(dst)).append('\n');
+            s.append("chcon u:object_r:apk_data_file:s0 ").append(q(dst)).append(" 2>/dev/null; restorecon ").append(q(dst)).append(" 2>/dev/null\n");
+            s.append("cp ").append(q(inj.getPath())).append(" /data/local/tmp/.oinj; chmod 0755 /data/local/tmp/.oinj\n");
+            s.append("/data/local/tmp/.oinj -p ").append(pid).append(' ').append(q(dst)).append(" libg.so 2>&1\n");
+            s.append("echo '--- overlay log ---'; cat /data/data/").append(pkg).append("/oroyale_overlay.log 2>/dev/null | tail -30\n");
+            Shell r = su(s.toString());
+            log(r.out.trim());
+        } catch (Exception e) { log("Error: " + e); }
+    }
+
+    void injectFileSwap(Profile p, String pkg) {
         try {
             log("Injecting " + p.name + " into " + pkg + "…");
             String apk = apkPath(pkg);

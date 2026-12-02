@@ -29,6 +29,9 @@ ABI=arm64-v8a   bash "$ROOT/overlay/build.sh" "$W/or_menu_arm64.so"
 for s in or_shim_arm or_shim_arm64; do
   patchelf --add-needed libscid_sdk.so.orig "$W/$s.so"; patchelf --add-needed clashserverlua.so "$W/$s.so"
 done
+# ptrace injector binaries (runtime injection, used by the OpenROYALE/Custom path)
+"$TC/aarch64-linux-android23-clang"    -O2 -fPIE -pie "$ROOT/injector/inject.c" -ldl -o "$W/inject_arm64"
+"$TC/armv7a-linux-androideabi23-clang" -O2 -fPIE -pie "$ROOT/injector/inject.c" -ldl -o "$W/inject_arm"
 
 echo "[2/6] arm64 Nulls payloads"
 unzip -o -q "$REF_APK" assets/clashserverlua.so assets/libscid_sdk.so -d "$W/ref"
@@ -48,7 +51,7 @@ python3 -I - "$REF_APK" "$W/unsigned.apk" "$W" <<'PY'
 import zipfile,sys,os
 src,out,W=sys.argv[1:4]
 keep={'AndroidManifest.xml','resources.arsc'}
-assets=['or_menu_arm.so','or_menu_arm64.so','or_shim_arm.so','or_shim_arm64.so','nulls_a_menu.so','nulls_b_menu.so','nulls_shim.so']
+assets=['or_menu_arm.so','or_menu_arm64.so','or_shim_arm.so','or_shim_arm64.so','nulls_a_menu.so','nulls_b_menu.so','nulls_shim.so','inject_arm','inject_arm64']
 zin=zipfile.ZipFile(src); zout=zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED)
 for zi in zin.infolist():
     if zi.filename in keep:

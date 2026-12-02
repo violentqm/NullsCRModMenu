@@ -27,7 +27,20 @@ a rebuild under a different package name still works.
 The libg **version/CRC is only logged, never enforced** — any build/version of a
 given game injects without a mismatch prompt.
 
-## How it works (unchanged mechanism)
+## Two injection methods (auto-selected)
+
+- **OpenROYALE / Custom → runtime `ptrace` injection.** This client has
+  integrity protection that rejects a modified `libscid_sdk.so` (an obfuscated
+  `gfsqezd.aj` exception at startup), so the file-swap can't be used. Instead,
+  **launch the game first**, then tap **Inject menu**: the app attaches to the
+  live process and loads the overlay into memory, modifying no existing lib
+  (the overlay is dropped into the app's lib dir but `libscid_sdk.so` is left
+  untouched). Per-session — re-inject after each game restart. Best-effort vs
+  anti-tamper; may still be caught by anti-debug / runtime memory scans.
+- **Nulls / Nulls v2 → companion-shim file swap** (below). Nulls has no such
+  check, so the shim approach works and persists.
+
+## How it works (companion-shim, Nulls)
 
 With root it runs a `su` script against the installed game: back up the real
 `libscid_sdk.so` → `.orig` (once), drop the menu as `.../lib/<abi>/clashserverlua.so`
