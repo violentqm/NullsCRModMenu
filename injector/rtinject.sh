@@ -21,8 +21,12 @@ chmod 0644 "$LIBDIR/clashserverlua.so"
 chcon u:object_r:apk_data_file:s0 "$LIBDIR/clashserverlua.so" 2>/dev/null
 restorecon "$LIBDIR/clashserverlua.so" 2>/dev/null
 cp "$DIR/$INJ" /data/local/tmp/.oinj && chmod 0755 /data/local/tmp/.oinj
-echo "[*] injecting into pid $PID ..."
+# allow ptrace (EPERM as root = yama ptrace_scope and/or SELinux); restore after
+echo 0 > /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || true
+ENF=$(getenforce 2>/dev/null); setenforce 0 2>/dev/null || true
+echo "[*] SELinux was: $ENF ; injecting into pid $PID ..."
 /data/local/tmp/.oinj -p "$PID" "$LIBDIR/clashserverlua.so" "libg.so"
+[ "$ENF" = Enforcing ] && setenforce 1 2>/dev/null; true
 echo "--- overlay log (if it loaded) ---"
 cat "/data/data/$PKG/oroyale_overlay.log" 2>/dev/null | tail -40
 echo "--- (to undo: rm '$LIBDIR/clashserverlua.so') ---"
