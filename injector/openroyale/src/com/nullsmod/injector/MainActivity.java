@@ -130,6 +130,14 @@ public class MainActivity extends Activity {
         remove.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { doRemove(); } });
         open.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { openGame(pkg()); } });
 
+        Button crash = action("Get crash log", CARD);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.setMargins(0, dp(8), 0, 0);
+        crash.setLayoutParams(clp);
+        root.addView(crash);
+        crash.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { crashLog(); } });
+
         logView = new TextView(this);
         logView.setTextColor(DIM);
         logView.setTextSize(12);
@@ -248,6 +256,31 @@ public class MainActivity extends Activity {
         run(new Runnable() { @Override public void run() {
             su("monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1\n");
             log("Launched " + pkg + " (if installed).");
+        }});
+    }
+
+    /** Collect the native crash (overlay log + crash buffer + newest tombstone)
+     *  into /sdcard/Download/OpenRoyaleCrash.txt and show a tail. Run after the
+     *  crash — logcat buffers and the tombstone persist. */
+    void crashLog() {
+        final String pkg = pkg();
+        run(new Runnable() { @Override public void run() {
+            String out = "/sdcard/Download/OpenRoyaleCrash.txt";
+            StringBuilder s = new StringBuilder();
+            s.append("{ echo '== when =='; date;");
+            s.append(" echo '== device =='; getprop ro.product.model; getprop ro.build.version.release; getprop ro.product.cpu.abi;");
+            s.append(" echo; echo '== overlay log (ORoyaleOverlay) =='; logcat -d -s ORoyaleOverlay 2>/dev/null | tail -n 200;");
+            s.append(" echo; echo '== crash buffer =='; logcat -b crash -d 2>/dev/null | tail -n 400;");
+            s.append(" echo; echo '== native crash lines (main) =='; logcat -d 2>/dev/null | grep -aE 'ORoyaleOverlay|clashserverlua|libmodmenu|libscid|Fatal signal|DEBUG|libc : |backtrace:| pc 00| pc 0000' | tail -n 300;");
+            s.append(" echo; echo '== newest tombstone =='; t=$(ls -t /data/tombstones/ 2>/dev/null | grep -v '\\.pb$' | head -1); echo \"file=$t\"; sed -n '1,220p' /data/tombstones/$t 2>/dev/null;");
+            if (validPackage(pkg)) s.append(" echo; echo '== dropbox (ANR/crash) =='; dumpsys dropbox --print 2>/dev/null | grep -aA2 '" + pkg + "' | tail -n 60;");
+            s.append(" } 2>&1 | tee ").append(q(out)).append(" >/dev/null; chmod 644 ").append(q(out)).append("; cat ").append(q(out)).append('\n');
+            log("Collecting crash log…");
+            Shell r = su(s.toString());
+            String o = r.out == null ? "" : r.out;
+            log("Saved to " + out + " (" + o.length() + " bytes). Send me that file.");
+            log("---- tail ----");
+            log(o.length() > 3500 ? o.substring(o.length() - 3500) : o);
         }});
     }
 

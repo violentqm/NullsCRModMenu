@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <mutex>
 
 #include <android/log.h>
 
@@ -36,7 +37,16 @@ void* g_real_swap = nullptr;  // real eglSwapBuffers (set by the hooker)
 std::atomic<bool> g_imgui_ready{false};
 std::atomic<bool> g_init_failed{false};
 std::atomic<long> g_frames{0};
+std::atomic<bool> g_warned_ctx{false};
 double g_last_time = 0.0;
+
+// Bind to the single GL context we initialize on. The game presents from more
+// than one context/thread (loader + main); ImGui and its GL objects are not
+// shareable across contexts, so we draw only on the bound one and pass every
+// other swap straight through. The mutex serializes in case our hook is ever
+// entered concurrently.
+EGLContext g_ctx = EGL_NO_CONTEXT;
+std::mutex g_mtx;
 
 double NowSeconds() {
   struct timespec ts;
@@ -91,23 +101,33 @@ void DrawHud(float w, float h) {
 EGLBoolean HookedSwap(EGLDisplay dpy, EGLSurface surf) {
   long n = g_frames.fetch_add(1);
   if (n == 0) LOGI("HookedSwap first call");
-  InitImGuiOnce();
+  EGLContext cur = eglGetCurrentContext();
 
-  if (g_imgui_ready.load()) {
-    EGLint w = 0, h = 0;
-    eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
-    eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
-    if (w > 0 && h > 0) {
-      ImGuiIO& io = ImGui::GetIO();
-      io.DisplaySize = ImVec2((float)w, (float)h);
-      double now = NowSeconds();
-      io.DeltaTime = (float)(now - g_last_time > 0 ? now - g_last_time : 1.0 / 60.0);
-      g_last_time = now;
-      ImGui_ImplOpenGL3_NewFrame();
-      ImGui::NewFrame();
-      DrawHud((float)w, (float)h);
-      ImGui::Render();
-      ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+  {
+    std::lock_guard<std::mutex> lk(g_mtx);
+    // Initialize once, on the first swap that has a real current context.
+    if (!g_imgui_ready.load() && !g_init_failed.load() && cur != EGL_NO_CONTEXT) {
+      InitImGuiOnce();
+      if (g_imgui_ready.load()) { g_ctx = cur; LOGI("bound to EGLContext %p", cur); }
+    }
+    if (g_imgui_ready.load() && cur == g_ctx && cur != EGL_NO_CONTEXT) {
+      EGLint w = 0, h = 0;
+      eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
+      eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
+      if (w > 0 && h > 0) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2((float)w, (float)h);
+        double now = NowSeconds();
+        io.DeltaTime = (float)(now - g_last_time > 0 ? now - g_last_time : 1.0 / 60.0);
+        g_last_time = now;
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui::NewFrame();
+        DrawHud((float)w, (float)h);
+        ImGui::Render();
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+      }
+    } else if (g_imgui_ready.load() && cur != g_ctx && !g_warned_ctx.exchange(true)) {
+      LOGI("not drawing on other EGLContext %p (bound %p)", cur, g_ctx);
     }
   }
   return reinterpret_cast<PFN_eglSwapBuffers>(g_real_swap)(dpy, surf);

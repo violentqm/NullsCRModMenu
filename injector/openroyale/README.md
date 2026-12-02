@@ -40,7 +40,14 @@ loads the shim, which side-loads the menu.
   Supercell SDK, so it can't be stubbed. (`injector/scid_shim.c`)
 - **Nulls shim** is the reference app's stub (Nulls' SDK is its own).
 
-There's also **Remove** (restores `.orig`, deletes the menu) and **Open game**.
+There's also **Remove** (restores `.orig`, deletes the menu), **Open game**, and
+**Get crash log** — after a crash, it collects the overlay log, the crash
+buffer, native-crash lines and the newest tombstone into
+`/sdcard/Download/OpenRoyaleCrash.txt` (and shows a tail), so it can be shared.
+
+The overlay binds its rendering to the single GL context it initializes on and
+passes every other swap straight through — the game presents from more than one
+context/thread, and ImGui's GL state can't be shared across them.
 
 ## Use it
 
