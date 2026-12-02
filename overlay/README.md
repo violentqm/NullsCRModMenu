@@ -27,15 +27,27 @@ ANDROID_NDK=/path/to/android-ndk-r27c overlay/build.sh
 A prebuilt copy is committed at `overlay/prebuilt/libmodmenu.so`, so you can
 produce a modded APK without the NDK.
 
-## Produce a modded, signed APK
+## Load the overlay
+
+Two ways to get `libmodmenu.so` into the game:
+
+**A. Root injector (recommended)** — keep the stock app installed and inject at
+runtime; no repackaging, no re-signing, no 1 GB rebuild. Needs a rooted device.
+See [`../injector/`](../injector):
+
+```sh
+injector/inject.sh            # pushes overlay + injector and injects via su over adb
+```
+
+**B. Repackaged APK** — bake the overlay into a re-signed APK:
 
 ```sh
 tools/build_modded_apk.sh  OpenROYALE.apk  OpenROYALE.modded.apk
 ```
 
-Needs only `python3`, `java`, `keytool`, `unzip` (it uses the prebuilt library
-and fetches `apksig` / makes a throwaway keystore automatically). The output is
-re-signed with a new key, so **uninstall the original OpenROYALE first**.
+Needs only `python3`, `java`, `keytool`, `unzip`. The output is re-signed with a
+new key, so **uninstall the original OpenROYALE first**, and it is ~1 GB — the
+root injector avoids that.
 
 ## Layout
 
