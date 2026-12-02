@@ -1,63 +1,64 @@
-# OpenROYALE Menu Injector (modified from the Nulls injector)
+# Menu Injector (multi-target, root)
 
-`OpenRoyaleInjector.apk` is the existing **Nulls Menu Injector** app
-(`com.nullsmod.injector`) modified for OpenROYALE — not a new injector. It keeps
-the reference app's root mechanism and UI and changes only what OpenROYALE needs.
+`OpenRoyaleInjector.apk` is the Nulls injector app (`com.nullsmod.injector`)
+with a runtime **profile picker**, so one build injects the overlay into several
+games. The injection mechanism is unchanged from the original; only the
+hardcoded target was made dynamic.
 
-## How it works (unchanged from the reference)
+## Profiles
 
-It's a small root app. You type the target package, tap **Inject menu**, and it
-runs a `su` shell script against the installed game:
+Four buttons select a profile; the package box below is always editable.
 
-1. `pm path <pkg>` → the app's `base.apk`, hence its extracted native lib dir
-   (`/data/app/.../<pkg>-xxx/lib/arm`).
-2. Backs up the real `libscid_sdk.so` → `libscid_sdk.so.orig` (once).
-3. Copies our overlay to `.../lib/arm/clashserverlua.so` and a **shim** over
-   `.../lib/arm/libscid_sdk.so`, fixes owner/perms/SELinux context, and
-   `am force-stop`s the game so it reloads.
+| Button | ABI | Menu installed | Default package |
+|---|---|---|---|
+| **OpenROYALE** | arm (32-bit) | our overlay | `OPEN.ROYALE.clashroyale` |
+| **Nulls** | arm64 | Nulls menu (reference build) | `nullsroyale.rel.free` |
+| **Nulls v2** | arm64 | Nulls menu (this repo's patched build) | `nullsroyale.rel.free` |
+| **Custom** | arm (32-bit) | our overlay (OpenROYALE menu) | *(you type it)* |
 
-The game's `libg.so` has `DT_NEEDED libscid_sdk.so`, so on next launch the linker
-loads our shim, which pulls in the overlay (and the real SDK). The overlay's
-constructor installs the `eglSwapBuffers` hook and draws (see
-[`../../docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md)).
+So **other packages of the same modded server** work: pick a profile, type the
+package, Inject. The **Custom** profile uses the OpenROYALE menu with whatever
+package you enter. The package box is also editable under the other profiles, so
+a rebuild under a different package name still works.
 
-## What was changed for OpenROYALE
+The libg **version/CRC is only logged, never enforced** — any build/version of a
+given game injects without a mismatch prompt.
 
-| Reference (Nulls, arm64) | OpenROYALE (this build, arm32) |
-|---|---|
-| `assets/clashserverlua.so` = arm64 Nulls menu | our **armeabi-v7a overlay** |
-| `assets/libscid_sdk.so` = arm64 stub of Nulls' own SDK | arm32 **forwarding shim** (soname `libscidshim.so`, `DT_NEEDED` `libscid_sdk.so.orig` + `clashserverlua.so`) |
-| paths `/lib/arm64`, `/arm64` | `/lib/arm`, `/arm` |
-| version check vs `lib/arm64-v8a/libg.so`, CRC `0x83a8e87b` | `lib/armeabi-v7a/libg.so`, CRC `0x3ed08af6` (OpenROYALE stock) |
-| update URL `…/patched/lib/arm64-v8a/` | `…/overlay/prebuilt/openroyale/` |
+## How it works (unchanged mechanism)
 
-**Why a forwarding shim, not a stub:** the Nulls shim could *stub* `libscid_sdk.so`
-because it was Nulls' own SDK. OpenROYALE's is the genuine 1.5 MB Supercell SCID
-SDK that `libg.so` imports real symbols from, so the shim instead forwards to the
-real library (kept as `.orig`). It needs a **distinct soname** or the linker would
-treat the `.orig` (same soname) as already-loaded and never map it.
+With root it runs a `su` script against the installed game: back up the real
+`libscid_sdk.so` → `.orig` (once), drop the menu as `.../lib/<abi>/clashserverlua.so`
+and a shim over `.../lib/<abi>/libscid_sdk.so`, fix owner/perms/SELinux context,
+and `am force-stop`. `libg.so` has `DT_NEEDED libscid_sdk.so`, so next launch
+loads the shim, which side-loads the menu.
+
+- **OpenROYALE shim** forwards to the real SDK (`.orig`) and has a distinct
+  soname (`libscidshim.so`) — OpenROYALE's `libscid_sdk.so` is the genuine
+  Supercell SDK, so it can't be stubbed. (`injector/scid_shim.c`)
+- **Nulls shim** is the reference app's stub (Nulls' SDK is its own).
+
+There's also **Remove** (restores `.orig`, deletes the menu) and **Open game**.
 
 ## Use it
 
-1. Root required (Magisk etc.). Install `OpenRoyaleInjector.apk` (new signing key).
-2. Open it, enter `OPEN.ROYALE.clashroyale`, tap **Inject menu**, grant root.
-3. Launch OpenROYALE. The overlay banner should appear once it's rendering.
-   - The version-check dialog can be bypassed ("inject anyway") if the stock
-     libg CRC differs from the one baked in.
+1. Root required. Install `OpenRoyaleInjector.apk` (new signing key — uninstall
+   any previous build of this injector first).
+2. Open it, tap a profile (or **Custom** and type a package), tap **Inject menu**,
+   grant root, launch the game.
 
 ## Rebuild
 
-`build_injector.sh` reproduces the APK from the reference one (needs the NDK,
-google/smali fat jars, and apksig). See the header of that script for env vars.
+Source is `src/com/nullsmod/injector/MainActivity.java`. `build_injector.sh`
+compiles it, bundles the five payloads (built/extracted from `overlay/`, this
+repo's patched menu, and the reference APK), reuses the reference manifest +
+resources, and signs. See the script header for the env vars (NDK, `android.jar`,
+a recent `r8.jar` for D8, apksig, and the reference `REF_APK`).
 
 ## Status — read this
 
-**Untested on a device.** There's no 32-bit Android here to run it on. The
-mechanism mirrors the reference injector (which works for Nulls) with the arm32
-+ forwarding-shim adaptation, and every piece is built and signed correctly, but
-the linker's handling of the forwarding shim and the overlay's live rendering
-have **not** been verified on hardware. Expect one round of on-device debugging
-via `adb logcat -s ORoyaleOverlay` (overlay) and the injector's on-screen log.
-Likely first things to check if it doesn't work: whether the shim loads without
-breaking `libg`'s SCID symbol resolution, and SELinux context on the copied
-files.
+**Untested on a device** (no 32-bit Android runtime here). The APK builds, signs
+and verifies, the dex is valid, and the mechanism mirrors the reference injector
+that works for Nulls. The OpenROYALE path specifically (arm32 + the forwarding
+shim's interaction with `libg`'s SCID symbols, and SELinux context on the copied
+files) still needs one on-device check — `adb logcat -s ORoyaleOverlay` for the
+overlay, plus the injector's on-screen log.

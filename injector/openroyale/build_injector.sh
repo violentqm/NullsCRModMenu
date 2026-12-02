@@ -1,81 +1,67 @@
 #!/usr/bin/env bash
-# Rebuild OpenRoyaleInjector.apk by MODIFYING the existing Nulls injector app
-# (com.nullsmod.injector) for OpenROYALE. This is not a new injector: it reuses
-# the reference app's root companion-library-shim mechanism and changes only
-# what OpenROYALE needs (ABI, payloads, expected game version, update URL).
+# Build the multi-target OpenRoyaleInjector.apk.
 #
-# What it changes vs. the reference NullsMenuInjector.apk:
-#   * assets/clashserverlua.so  -> our armeabi-v7a overlay (overlay/build.sh)
-#   * assets/libscid_sdk.so      -> an armeabi-v7a *forwarding* shim: unlike the
-#       Nulls build (which stubs the SDK), OpenROYALE's libscid_sdk.so is the
-#       genuine 1.5 MB Supercell SCID SDK, so the shim must forward to the real
-#       library (kept as .orig) and also pull in the overlay. It therefore has a
-#       distinct soname (libscidshim.so) and DT_NEEDED {libscid_sdk.so.orig,
-#       clashserverlua.so}. (scid_shim.c)
-#   * classes.dex strings: /arm64 -> /arm, /lib/arm64 -> /lib/arm,
-#       lib/arm64-v8a/libg.so -> lib/armeabi-v7a/libg.so, expected libg CRC
-#       0x83a8e87b -> 0x3ed08af6 (OpenROYALE stock), update URL -> arm32 path,
-#       and "Nulls v16" UI text -> "OpenROYALE".
-# The target package is typed by the user in the app (default hint updated to
-# OPEN.ROYALE.clashroyale); the app already branches to the shim path for any
-# non-Nulls package.
+# This rewrites the Nulls injector's MainActivity in Java (src/) to add a
+# runtime profile picker — OpenROYALE (arm32), Nulls, Nulls v2 (both arm64),
+# and Custom (OpenROYALE menu + typed package) — while keeping the original
+# root companion-shim injection mechanism. The app's manifest and resources are
+# reused from the reference APK; only classes.dex and the bundled payloads are
+# replaced.
+#
+# Payloads bundled (assets/):
+#   or_menu.so      arm32 overlay            (overlay/build.sh)
+#   or_shim.so      arm32 forwarding shim    (injector/scid_shim.c)
+#   nulls_a_menu.so arm64 Nulls menu         (REF_APK assets/clashserverlua.so)
+#   nulls_b_menu.so arm64 Nulls menu, v2     (patched/lib/arm64-v8a/clashserverlua.so)
+#   nulls_shim.so   arm64 stub shim          (REF_APK assets/libscid_sdk.so)
 #
 # Requirements (env):
-#   REF_APK=/path/to/NullsMenuInjector.apk   the reference injector to modify
-#   ANDROID_NDK=/path/to/android-ndk-r27c
-#   BAKSMALI_JAR=... SMALI_JAR=...            (google/smali fat jars, api>=26)
-#   APKSIG_JAR=...                            (apksig-8.7.3.jar)
-#   KEYSTORE=... (PKCS12, storepass "android", alias "mod"; auto-created if unset)
+#   REF_APK=/path/NullsMenuInjector.apk   (manifest + resources + arm64 Nulls payloads)
+#   ANDROID_NDK=/path/android-ndk-r27c
+#   ANDROID_JAR=/path/android.jar         (any recent platform)
+#   D8_JAR=/path/r8.jar                   (D8; recent r8, build-tools' d8 8.2 has a bug)
+#   APKSIG_JAR=/path/apksig-8.7.3.jar
+#   KEYSTORE=...  (PKCS12 storepass "android" alias "mod"; auto-created if unset)
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-: "${REF_APK:?set REF_APK to the reference NullsMenuInjector.apk}"
-: "${ANDROID_NDK:?set ANDROID_NDK}"
-: "${BAKSMALI_JAR:?set BAKSMALI_JAR}"; : "${SMALI_JAR:?set SMALI_JAR}"; : "${APKSIG_JAR:?set APKSIG_JAR}"
+HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
+: "${REF_APK:?}"; : "${ANDROID_NDK:?}"; : "${ANDROID_JAR:?}"; : "${D8_JAR:?}"; : "${APKSIG_JAR:?}"
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
-BRANCH="${BRANCH:-ccr-6adc1d12-w7kl0a}"
-URL="https://raw.githubusercontent.com/violentqm/NullsCRModMenu/${BRANCH}/overlay/prebuilt/openroyale/"
-CRC="0x3ed08af6L"
 CC="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi23-clang"
 
-echo "[1/6] build arm32 overlay (clashserverlua.so)"
-bash "$ROOT/overlay/build.sh" "$W/clashserverlua.so"
+echo "[1/6] arm32 overlay + forwarding shim"
+bash "$ROOT/overlay/build.sh" "$W/or_menu.so"
+"$CC" -O2 -fPIC -shared -nostdlib -Wl,-soname,libscidshim.so "$ROOT/injector/scid_shim.c" -o "$W/or_shim.so"
+patchelf --add-needed libscid_sdk.so.orig "$W/or_shim.so"
+patchelf --add-needed clashserverlua.so   "$W/or_shim.so"
 
-echo "[2/6] build arm32 forwarding shim (libscid_sdk.so)"
-"$CC" -O2 -fPIC -shared -nostdlib -Wl,-soname,libscidshim.so "$ROOT/injector/scid_shim.c" -o "$W/libscid_sdk.so"
-patchelf --add-needed libscid_sdk.so.orig "$W/libscid_sdk.so"
-patchelf --add-needed clashserverlua.so   "$W/libscid_sdk.so"
+echo "[2/6] arm64 Nulls payloads"
+unzip -o -q "$REF_APK" assets/clashserverlua.so assets/libscid_sdk.so AndroidManifest.xml resources.arsc -d "$W/ref"
+cp "$W/ref/assets/clashserverlua.so" "$W/nulls_a_menu.so"
+cp "$W/ref/assets/libscid_sdk.so"    "$W/nulls_shim.so"
+cp "$ROOT/patched/lib/arm64-v8a/clashserverlua.so" "$W/nulls_b_menu.so"
 
-echo "[3/6] baksmali the reference dex"
-unzip -o -q "$REF_APK" classes.dex -d "$W/apk"
-java -jar "$BAKSMALI_JAR" disassemble "$W/apk/classes.dex" -o "$W/smali"
+echo "[3/6] compile MainActivity.java"
+mkdir -p "$W/classes"
+javac -g:none -cp "$ANDROID_JAR" -source 8 -target 8 -d "$W/classes" \
+    "$HERE/src/com/nullsmod/injector/MainActivity.java"
 
-echo "[4/6] apply OpenROYALE edits to smali"
-find "$W/smali" -name '*.smali' -print0 | xargs -0 sed -i \
-  -e 's#"/lib/arm64"#"/lib/arm"#g' \
-  -e 's#"/arm64"#"/arm"#g' \
-  -e 's#"lib/arm64-v8a/libg.so"#"lib/armeabi-v7a/libg.so"#g' \
-  -e "s#0x83a8e87bL#${CRC}#g" \
-  -e "s#https://raw.githubusercontent.com/violentqm/NullsCRModMenu/ccr-ed098926-7icm4g/patched/lib/arm64-v8a/#${URL}#g" \
-  -e 's#"Game version matches Nulls v16."#"Game version matches OpenROYALE."#' \
-  -e 's#"This menu was made for Nulls v16. The installed game "#"This menu was made for OpenROYALE. The installed game "#' \
-  -e 's#"Nulls Menu Injector"#"OpenROYALE Menu Injector"#' \
-  -e 's#"Injects the mod menu into an installed Nulls app (root)."#"Injects the overlay into an installed OpenROYALE app (root)."#' \
-  -e 's#"Nulls injector log"#"OpenROYALE injector log"#' \
-  -e 's#"Nulls Royale\\nnullsroyale.rel.free"#"OpenROYALE\\nOPEN.ROYALE.clashroyale"#'
+echo "[4/6] dex"
+java -cp "$D8_JAR" com.android.tools.r8.D8 --min-api 26 --lib "$ANDROID_JAR" \
+    --output "$W" $(find "$W/classes" -name '*.class')
 
-echo "[5/6] reassemble dex + repackage APK"
-java -jar "$SMALI_JAR" assemble --api 26 "$W/smali" -o "$W/classes.dex"
-python3 -I - "$REF_APK" "$W/unsigned.apk" "$W/clashserverlua.so" "$W/libscid_sdk.so" "$W/classes.dex" <<'PY'
-import zipfile,sys
-src,out,overlay,shim,dex=sys.argv[1:6]
-repl={'assets/clashserverlua.so':overlay,'assets/libscid_sdk.so':shim,'classes.dex':dex}
-zin=zipfile.ZipFile(src); zout=zipfile.ZipFile(out,'w')
+echo "[5/6] package (reuse reference manifest + resources)"
+python3 -I - "$REF_APK" "$W/unsigned.apk" "$W" <<'PY'
+import zipfile,sys,os
+src,out,W=sys.argv[1:4]
+keep={'AndroidManifest.xml','resources.arsc'}
+assets=['or_menu.so','or_shim.so','nulls_a_menu.so','nulls_b_menu.so','nulls_shim.so']
+zin=zipfile.ZipFile(src); zout=zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED)
 for zi in zin.infolist():
-    n=zi.filename
-    if n.startswith('META-INF/') and n.rsplit('.',1)[-1] in ('SF','RSA','DSA','EC','MF'): continue
-    data=open(repl[n],'rb').read() if n in repl else zin.read(n)
-    o=zipfile.ZipInfo(n,date_time=zi.date_time); o.compress_type=zi.compress_type; o.external_attr=zi.external_attr
-    zout.writestr(o,data)
+    if zi.filename in keep:
+        o=zipfile.ZipInfo(zi.filename,date_time=zi.date_time); o.compress_type=zi.compress_type; o.external_attr=zi.external_attr
+        zout.writestr(o, zin.read(zi.filename))
+zout.writestr('classes.dex', open(os.path.join(W,'classes.dex'),'rb').read())
+for a in assets: zout.writestr('assets/'+a, open(os.path.join(W,a),'rb').read())
 zout.close()
 PY
 
@@ -83,9 +69,7 @@ echo "[6/6] sign"
 KEYSTORE="${KEYSTORE:-$W/mod.p12}"
 [ -f "$KEYSTORE" ] || keytool -genkeypair -keystore "$KEYSTORE" -storetype PKCS12 -storepass android -alias mod -keyalg RSA -keysize 2048 -validity 10000 -dname CN=Mod >/dev/null 2>&1
 javac -cp "$APKSIG_JAR" -d "$W" "$ROOT/tools/SignApk.java" "$ROOT/tools/VerifyApk.java"
-OUT="${OUT:-$ROOT/injector/openroyale/OpenRoyaleInjector.apk}"
+OUT="${OUT:-$HERE/OpenRoyaleInjector.apk}"
 java -cp "$APKSIG_JAR:$W" SignApk "$KEYSTORE" android mod "$W/unsigned.apk" "$OUT"
 java -cp "$APKSIG_JAR:$W" VerifyApk "$OUT"
-cp "$W/clashserverlua.so" "$ROOT/overlay/prebuilt/openroyale/clashserverlua.so"
-cp "$W/libscid_sdk.so"    "$ROOT/injector/openroyale/libscid_sdk.so"
 echo "done -> $OUT"
