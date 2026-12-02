@@ -4,6 +4,12 @@ Patches for the ImGui mod menu (`lib/arm64-v8a/clashserverlua.so`) in
 `Nulls_v16_HackMenuVIP.ai (3).apk`. Only the menu library is changed:
 `libg.so` and `classes.dex` (the game and its server communication) are not touched.
 
+> **OpenROYALE overlay:** a separate, from-scratch overlay for the OpenROYALE
+> client lives in [`overlay/`](overlay/) with a full writeup in
+> [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). OpenROYALE has no ImGui menu to
+> patch (it is the stock Supercell client + a Flutter frontend, with server-side
+> mods), so none of the Nulls patch below applies to it.
+
 ## Changes
 
 | Change | How |
