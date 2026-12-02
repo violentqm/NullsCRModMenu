@@ -1,17 +1,17 @@
-// OpenROYALE ImGui overlay — milestone 1: injection + rendering proof.
+// OpenROYALE ImGui overlay — injection + rendering.
 //
-// This library is loaded into the game process (added as a DT_NEEDED of
-// libg.so by the repackaging step). On load it starts a short-lived thread
-// that installs a GOT hook on eglSwapBuffers across every loaded module. The
-// hook draws a Dear ImGui HUD each presented frame and then calls the real
-// eglSwapBuffers.
+// Loaded into the game process (as a DT_NEEDED of the companion shim). On load
+// it starts a thread that GOT-hooks eglSwapBuffers across every loaded module
+// (libg.so imports it via the PLT, so its slot gets patched). The hook draws a
+// Dear ImGui HUD each presented frame and then calls the real eglSwapBuffers.
 //
-// There is NO touch input yet (see docs/ARCHITECTURE.md, "Input"): this build
-// exists to confirm, on a real device, that our code is injected and that we
-// can draw over the Flutter-owned GL surface. Interaction comes next.
+// Built for GLES2 (ImGui's ES2 backend path: "#version 100", no VAOs) so it
+// renders on both GLES2 and GLES3 contexts — a GLES3-only build drew nothing on
+// a GLES2 game context (no crash, no pixels). Logs heavily to logcat tag
+// "ORoyaleOverlay" so a device run shows exactly how far it got.
 
 #include <EGL/egl.h>
-#include <GLES3/gl3.h>
+#include <GLES2/gl2.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <time.h>
@@ -26,6 +26,7 @@
 #include "backends/imgui_impl_opengl3.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "ORoyaleOverlay", __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "ORoyaleOverlay", __VA_ARGS__)
 
 namespace {
 
@@ -33,6 +34,8 @@ using PFN_eglSwapBuffers = EGLBoolean (*)(EGLDisplay, EGLSurface);
 void* g_real_swap = nullptr;  // real eglSwapBuffers (set by the hooker)
 
 std::atomic<bool> g_imgui_ready{false};
+std::atomic<bool> g_init_failed{false};
+std::atomic<long> g_frames{0};
 double g_last_time = 0.0;
 
 double NowSeconds() {
@@ -42,81 +45,97 @@ double NowSeconds() {
 }
 
 void InitImGuiOnce() {
-  if (g_imgui_ready.load()) return;
+  if (g_imgui_ready.load() || g_init_failed.load()) return;
+  LOGI("first hooked swap; GL_VERSION=%s GL_RENDERER=%s",
+       (const char*)glGetString(GL_VERSION), (const char*)glGetString(GL_RENDERER));
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
-  io.IniFilename = nullptr;   // don't try to read/write imgui.ini in the app sandbox
+  io.IniFilename = nullptr;
   io.LogFilename = nullptr;
   io.BackendPlatformName = "openroyale_overlay";
   ImGui::StyleColorsDark();
-  // GLES 3.0 shaders.
-  ImGui_ImplOpenGL3_Init("#version 300 es");
+  // ES2-compatible shaders; works on ES2 and ES3 contexts alike.
+  bool ok = ImGui_ImplOpenGL3_Init("#version 100");
+  if (!ok) {
+    LOGW("ImGui_ImplOpenGL3_Init failed");
+    g_init_failed.store(true);
+    return;
+  }
   g_last_time = NowSeconds();
   g_imgui_ready.store(true);
-  LOGI("ImGui initialized (GL_VERSION=%s)", glGetString(GL_VERSION));
+  LOGI("ImGui initialized OK (GLES2 backend)");
 }
 
 void DrawHud(float w, float h) {
   ImGuiIO& io = ImGui::GetIO();
 
-  // Unmissable confirmation banner, top-center, click-through.
-  ImGui::SetNextWindowPos(ImVec2(w * 0.5f, 8.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
-  ImGui::SetNextWindowBgAlpha(0.55f);
+  // Guaranteed-visible marker drawn straight into the foreground draw list,
+  // independent of any window logic: a violet bar + label across the top.
+  ImDrawList* fg = ImGui::GetForegroundDrawList();
+  fg->AddRectFilled(ImVec2(0, 0), ImVec2(w, 6.0f), IM_COL32(124, 92, 255, 255));
+  fg->AddText(ImVec2(10, 10), IM_COL32(255, 255, 255, 255), "OpenROYALE overlay");
+
+  // Status window (no input yet).
+  ImGui::SetNextWindowPos(ImVec2(w * 0.5f, 26.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+  ImGui::SetNextWindowBgAlpha(0.65f);
   ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
                            ImGuiWindowFlags_NoNav | ImGuiWindowFlags_AlwaysAutoResize |
                            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
   if (ImGui::Begin("##oroyale_hud", nullptr, flags)) {
-    ImGui::TextColored(ImVec4(0.49f, 0.36f, 1.0f, 1.0f), "OpenROYALE overlay");
-    ImGui::SameLine();
-    ImGui::Text(" | %.0f FPS  %.0fx%.0f", io.Framerate, w, h);
+    ImGui::Text("overlay active  |  %.0f FPS  %.0fx%.0f", io.Framerate, w, h);
   }
   ImGui::End();
 }
 
 EGLBoolean HookedSwap(EGLDisplay dpy, EGLSurface surf) {
+  long n = g_frames.fetch_add(1);
+  if (n == 0) LOGI("HookedSwap first call");
   InitImGuiOnce();
 
-  EGLint w = 0, h = 0;
-  eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
-  eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
-  if (w > 0 && h > 0) {
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2((float)w, (float)h);
-    double now = NowSeconds();
-    io.DeltaTime = (float)(now - g_last_time > 0 ? now - g_last_time : 1.0 / 60.0);
-    g_last_time = now;
-
-    ImGui_ImplOpenGL3_NewFrame();
-    ImGui::NewFrame();
-    DrawHud((float)w, (float)h);
-    ImGui::Render();
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+  if (g_imgui_ready.load()) {
+    EGLint w = 0, h = 0;
+    eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
+    eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
+    if (w > 0 && h > 0) {
+      ImGuiIO& io = ImGui::GetIO();
+      io.DisplaySize = ImVec2((float)w, (float)h);
+      double now = NowSeconds();
+      io.DeltaTime = (float)(now - g_last_time > 0 ? now - g_last_time : 1.0 / 60.0);
+      g_last_time = now;
+      ImGui_ImplOpenGL3_NewFrame();
+      ImGui::NewFrame();
+      DrawHud((float)w, (float)h);
+      ImGui::Render();
+      ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    }
   }
-
   return reinterpret_cast<PFN_eglSwapBuffers>(g_real_swap)(dpy, surf);
 }
 
 void* InstallerThread(void*) {
-  // Capture the genuine eglSwapBuffers to chain to.
   g_real_swap = dlsym(RTLD_NEXT, "eglSwapBuffers");
   if (!g_real_swap) g_real_swap = dlsym(RTLD_DEFAULT, "eglSwapBuffers");
+  LOGI("installer start; real eglSwapBuffers=%p", g_real_swap);
 
-  // Libraries (libflutter, libg, ...) load at different times during startup,
-  // so re-scan for a while to catch slots that appear late.
-  for (int i = 0; i < 60; ++i) {
-    gothook::HookAllModules("eglSwapBuffers", reinterpret_cast<void*>(&HookedSwap),
-                            &g_real_swap, "libmodmenu.so");
-    usleep(500 * 1000);  // 0.5s
+  // Re-scan for ~60 s: libg/libflutter load at different times during startup.
+  int total = 0;
+  for (int i = 0; i < 120; ++i) {
+    int n = gothook::HookAllModules("eglSwapBuffers", reinterpret_cast<void*>(&HookedSwap),
+                                    &g_real_swap, "clashserverlua.so");
+    n += gothook::HookAllModules("eglSwapBuffersWithDamageKHR", reinterpret_cast<void*>(&HookedSwap),
+                                 &g_real_swap, "clashserverlua.so");
+    if (n) { total += n; LOGI("installed %d hook slot(s) this pass (total %d)", n, total); }
+    usleep(500 * 1000);
   }
-  LOGI("installer thread done");
+  LOGI("installer done; total slots=%d, frames seen=%ld", total, g_frames.load());
   return nullptr;
 }
 
 }  // namespace
 
 __attribute__((constructor)) static void OnLoad() {
-  LOGI("libmodmenu loaded; starting installer");
+  LOGI("libmodmenu/clashserverlua loaded; starting installer");
   pthread_t t;
   if (pthread_create(&t, nullptr, &InstallerThread, nullptr) == 0)
     pthread_detach(t);

@@ -30,13 +30,13 @@ SRC=(
 
 "$CXX" \
   -std=c++17 -O2 -fPIC -fno-exceptions -fno-rtti -DNDEBUG \
-  -DIMGUI_IMPL_OPENGL_ES3 \
+  -DIMGUI_IMPL_OPENGL_ES2 \
   -ffunction-sections -fdata-sections -fvisibility=hidden \
   -I"$IM" -I"$IM/backends" \
   "${SRC[@]}" \
   -shared -Wl,-soname,libmodmenu.so -Wl,--gc-sections -Wl,--no-undefined \
   -static-libstdc++ \
-  -lEGL -lGLESv3 -llog -landroid \
+  -lEGL -lGLESv2 -llog -landroid \
   -o "$OUT"
 
 "$STRIP" "$OUT" || true

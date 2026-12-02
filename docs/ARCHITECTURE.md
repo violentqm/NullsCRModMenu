@@ -22,10 +22,15 @@ Consequences that shape everything else:
 - There is **no ImGui `clashserverlua.so`** and no client-side cheat menu. The
   Nulls patch (byte-patching an existing ImGui overlay) has nothing to target
   here, which is why this is a ground-up overlay instead of a port.
-- **`libg.so` imports no EGL/GL symbols.** `libflutter.so` owns the `EGLContext`
-  and the `ANativeWindow` and presents every frame — the game renders *through*
-  the Flutter engine. So the overlay hooks **Flutter's** present and input, not
-  the game's.
+- **Both `libg.so` and `libflutter.so` import `eglSwapBuffers` via the PLT.**
+  (`readelf --dyn-syms` shows nothing for `libg.so` because its section headers
+  are stripped; parsing the dynamic segment's relocations reveals ~530 imports
+  including `eglSwapBuffers`, `eglCreateWindowSurface`, `eglMakeCurrent`.) The
+  game presents its own window surface, so the overlay GOT-hooks `eglSwapBuffers`
+  across all modules — `libg.so`'s slot is what matters in-game.
+- **Render with ImGui's GLES2 backend** (`#version 100`, no VAOs). A GLES3-only
+  build drew nothing on a GLES2 game context (no crash, no pixels); the ES2 path
+  runs on both ES2 and ES3 contexts.
 
 ## 2. Injection: `DT_NEEDED` hijack
 
@@ -76,14 +81,15 @@ hook. The real address is captured (via `dlsym(RTLD_NEXT, …)`) so we can chain
 `src/overlay.cpp`:
 
 - A `__attribute__((constructor))` starts a thread that re-runs the hooker every
-  0.5 s for ~30 s, catching `libflutter`/`libg` whenever they load.
+  0.5 s for ~60 s, catching `libflutter`/`libg` whenever they load, and also
+  hooks `eglSwapBuffersWithDamageKHR`. Logs each pass to logcat (`ORoyaleOverlay`).
 - The hook `HookedSwap(dpy, surf)` lazily initializes an ImGui context +
-  `ImGui_ImplOpenGL3_Init("#version 300 es")` on the render thread (where the
-  GL context is current), sets `DisplaySize` from `eglQuerySurface`, builds a
-  frame, draws the HUD, renders with the GLES3 backend, then calls the real
-  `eglSwapBuffers`.
+  `ImGui_ImplOpenGL3_Init("#version 100")` on the render thread (where the GL
+  context is current), sets `DisplaySize` from `eglQuerySurface`, draws a
+  foreground marker + HUD, renders with the GLES2 backend, then calls the real
+  `eglSwapBuffers`. It logs `GL_VERSION`/`GL_RENDERER` on the first frame.
 
-The library links only standard system libs (`libEGL`, `libGLESv3`, `liblog`,
+The library links only standard system libs (`libEGL`, `libGLESv2`, `liblog`,
 `libandroid`, `libc`, `libm`, `libdl`) and `-static-libstdc++`, so it carries no
 `libc++_shared` version dependency.
 
