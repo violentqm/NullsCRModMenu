@@ -176,7 +176,7 @@ int main(int argc, char** argv) {
   if (pid < 0 && target) pid = find_pid_by_name(target);
   if (pid >= 0 && !sopath && target) sopath = target;
   if (pid < 0 || !sopath) { LOG("usage: inject <process-name|-p pid> <abs .so> [ns-module]"); return 2; }
-  LOG("target pid=%d so=%s ns=%s", pid, sopath, nsmod);
+  LOG("inject uid=%d pid=%d so=%s ns=%s", (int)getuid(), pid, sopath, nsmod);
 
   uintptr_t r_mmap   = remote_func(pid, "libc.so", (void*)&mmap);
   uintptr_t r_dlopen = remote_func(pid, "libdl.so", (void*)&dlopen);

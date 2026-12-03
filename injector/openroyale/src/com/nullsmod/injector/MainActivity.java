@@ -218,18 +218,21 @@ public class MainActivity extends Activity {
             File menu = stage(menuAsset(p, abi));      // or_menu_<abi>.so
             File inj = stage("inject_" + abi);         // ptrace injector binary
             StringBuilder s = new StringBuilder();
+            s.append("echo \"id: $(id 2>/dev/null)\"\n");
             // allow ptrace: EPERM on PTRACE_ATTACH even as root comes from yama
-            // ptrace_scope and/or SELinux. Open the gate, inject, then restore.
-            s.append("echo 0 > /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || true\n");
-            s.append("ENF=$(getenforce 2>/dev/null); setenforce 0 2>/dev/null || true\n");
-            // overlay goes in the app's own lib dir (permitted, non-writable load
-            // path) — NOT replacing libscid_sdk.so, so the integrity check is clean
-            s.append("cp ").append(q(menu.getPath())).append(' ').append(q(dst)).append(" || true\n");
+            // ptrace_scope and/or SELinux. Open every gate we can, then restore.
+            s.append("echo 0 > /proc/sys/kernel/yama/ptrace_scope 2>/dev/null; echo \"ptrace_scope now: $(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null)\"\n");
+            s.append("ENF=$(getenforce 2>/dev/null); setenforce 0 2>/dev/null; echo \"enforce now: $(getenforce 2>/dev/null) (was $ENF)\"\n");
+            // if setenforce is blocked, add a live SELinux allow-rule for ptrace
+            s.append("for T in su magisk kernelsu shell init; do magiskpolicy --live \"allow $T * process ptrace\" 2>/dev/null; done\n");
+            s.append("ksud sepolicy patch \"allow su * process ptrace\" 2>/dev/null\n");
+            // overlay in the app's own lib dir (permitted, non-writable load path);
+            // libscid_sdk.so is untouched so the integrity check stays clean
+            s.append("cp ").append(q(menu.getPath())).append(' ').append(q(dst)).append(" 2>/dev/null\n");
             s.append("chown system:system ").append(q(dst)).append(" 2>/dev/null; chmod 0644 ").append(q(dst)).append(" 2>/dev/null\n");
             s.append("chcon u:object_r:apk_data_file:s0 ").append(q(dst)).append(" 2>/dev/null; restorecon ").append(q(dst)).append(" 2>/dev/null\n");
             s.append("cp ").append(q(inj.getPath())).append(" /data/local/tmp/.oinj 2>/dev/null; chmod 0755 /data/local/tmp/.oinj 2>/dev/null\n");
-            s.append("echo \"SELinux was: $ENF\"\n");
-            s.append("/data/local/tmp/.oinj -p ").append(pid).append(' ').append(q(dst)).append(" libg.so 2>&1\n");
+            s.append("/data/local/tmp/.oinj -p ").append(pid).append(' ').append(q(dst)).append(" 2>&1\n");
             s.append("[ \"$ENF\" = Enforcing ] && setenforce 1 2>/dev/null; true\n");
             s.append("echo '--- overlay log ---'; cat /data/data/").append(pkg).append("/oroyale_overlay.log 2>/dev/null | tail -30\n");
             Shell r = su(s.toString());
