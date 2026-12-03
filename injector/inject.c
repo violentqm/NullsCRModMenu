@@ -22,7 +22,9 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <elf.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -97,6 +99,19 @@ static uintptr_t module_base(pid_t pid, const char* soname) {
   }
   fclose(f);
   return base;
+}
+
+static pid_t tracer_of(pid_t pid) {
+  char p[64];
+  snprintf(p, sizeof p, "/proc/%d/status", pid);
+  FILE* f = fopen(p, "r");
+  if (!f) return 0;
+  char line[256];
+  pid_t t = 0;
+  while (fgets(line, sizeof line, f))
+    if (sscanf(line, "TracerPid: %d", &t) == 1) break;
+  fclose(f);
+  return t;
 }
 
 static uintptr_t remote_func(pid_t pid, const char* soname, void* local_sym) {
@@ -186,7 +201,25 @@ int main(int argc, char** argv) {
                                              (void*)r_mmap, (void*)r_dlopen, (void*)nsbase); return 1; }
   uintptr_t trap_lr = nsbase;  // libg header page: in-namespace + non-exec trap
 
-  if (ptrace(PTRACE_ATTACH, pid, 0, 0) < 0) { perror("PTRACE_ATTACH (need root?)"); return 1; }
+  // Anti-debug: if the game self-traces (a child ptraces the main process), no
+  // one else can attach -> EPERM. Detect that tracer and kill it first.
+  pid_t tr = tracer_of(pid);
+  LOG("TracerPid of %d = %d", pid, tr);
+  if (tr > 0) {
+    char tc[128] = {0}, cp[64];
+    snprintf(cp, sizeof cp, "/proc/%d/cmdline", tr);
+    int cf = open(cp, O_RDONLY);
+    if (cf >= 0) { ssize_t n = read(cf, tc, sizeof tc - 1); (void)n; close(cf); }
+    LOG("tracer %d cmdline='%s' -> killing (anti-debug)", tr, tc);
+    kill(tr, SIGKILL);
+    for (int i = 0; i < 20 && tracer_of(pid) > 0; i++) usleep(50 * 1000);
+    LOG("TracerPid now = %d", tracer_of(pid));
+  }
+
+  if (ptrace(PTRACE_ATTACH, pid, 0, 0) < 0) {
+    LOG("PTRACE_ATTACH failed: %s (tracer=%d)", strerror(errno), tracer_of(pid));
+    return 1;
+  }
   int status; waitpid(pid, &status, 0);
 
   uintptr_t ma[6] = { 0, 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, (uintptr_t)-1, 0 };
