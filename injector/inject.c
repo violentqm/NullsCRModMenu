@@ -201,23 +201,42 @@ int main(int argc, char** argv) {
                                              (void*)r_mmap, (void*)r_dlopen, (void*)nsbase); return 1; }
   uintptr_t trap_lr = nsbase;  // libg header page: in-namespace + non-exec trap
 
-  // Anti-debug: if the game self-traces (a child ptraces the main process), no
-  // one else can attach -> EPERM. Detect that tracer and kill it first.
-  pid_t tr = tracer_of(pid);
-  LOG("TracerPid of %d = %d", pid, tr);
-  if (tr > 0) {
+  // Anti-debug: the game self-traces (a child ptraces the main process), so no
+  // one else can attach. Race it: repeatedly kill the tracer and immediately
+  // try to attach, hoping to win the gap before it re-traces.
+  pid_t tr0 = tracer_of(pid);
+  LOG("TracerPid of %d = %d", pid, tr0);
+  if (tr0 > 0) {
     char tc[128] = {0}, cp[64];
-    snprintf(cp, sizeof cp, "/proc/%d/cmdline", tr);
+    snprintf(cp, sizeof cp, "/proc/%d/cmdline", tr0);
     int cf = open(cp, O_RDONLY);
     if (cf >= 0) { ssize_t n = read(cf, tc, sizeof tc - 1); (void)n; close(cf); }
-    LOG("tracer %d cmdline='%s' -> killing (anti-debug)", tr, tc);
-    kill(tr, SIGKILL);
-    for (int i = 0; i < 20 && tracer_of(pid) > 0; i++) usleep(50 * 1000);
-    LOG("TracerPid now = %d", tracer_of(pid));
+    LOG("tracer %d cmdline='%s' (disguised anti-debug)", tr0, tc);
   }
-
-  if (ptrace(PTRACE_ATTACH, pid, 0, 0) < 0) {
-    LOG("PTRACE_ATTACH failed: %s (tracer=%d)", strerror(errno), tracer_of(pid));
+  int attached = 0;
+  for (int attempt = 0; attempt < 40 && !attached; attempt++) {
+    pid_t tr = tracer_of(pid);
+    if (tr > 0) { kill(tr, SIGKILL); usleep(2000); }
+    if (ptrace(PTRACE_ATTACH, pid, 0, 0) == 0) { attached = 1; break; }
+    usleep(5000);
+  }
+  if (!attached) {
+    LOG("PTRACE_ATTACH failed after retries: %s (tracer=%d)", strerror(errno), tracer_of(pid));
+    // Fall back to testing the no-ptrace path: /proc/pid/mem uses
+    // ptrace_may_access (passes for root) and never occupies the tracer slot.
+    char mp[64]; snprintf(mp, sizeof mp, "/proc/%d/mem", pid);
+    int mfd = open(mp, O_RDWR);
+    if (mfd < 0) { LOG("open %s: %s", mp, strerror(errno)); return 1; }
+    unsigned long val = 0;
+    if (pread(mfd, &val, sizeof val, (off_t)nsbase) == (ssize_t)sizeof val) {
+      LOG("/proc/mem READ ok @%p = 0x%lx", (void*)nsbase, val);
+      ssize_t w = pwrite(mfd, &val, sizeof val, (off_t)nsbase);  // non-destructive
+      LOG("/proc/mem WRITE %s", w == (ssize_t)sizeof val ? "ok" : strerror(errno));
+      LOG("=> no-ptrace memory injection is viable");
+    } else {
+      LOG("/proc/mem READ failed: %s => memory path also blocked (kernel-level)", strerror(errno));
+    }
+    close(mfd);
     return 1;
   }
   int status; waitpid(pid, &status, 0);
