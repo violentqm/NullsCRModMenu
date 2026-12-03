@@ -29,15 +29,12 @@ produce a modded APK without the NDK.
 
 ## Load the overlay
 
-Two ways to get `libmodmenu.so` into the game:
+Two ways to get the overlay into the game:
 
-**A. Root injector (recommended)** — keep the stock app installed and inject at
-runtime; no repackaging, no re-signing, no 1 GB rebuild. Needs a rooted device.
-See [`../injector/`](../injector):
-
-```sh
-injector/inject.sh            # pushes overlay + injector and injects via su over adb
-```
+**A. Root injector app (recommended)** — [`../injector/openroyale/`](../injector/openroyale):
+a root app that swaps the target's companion library (`libscid_sdk.so`) for a
+shim that side-loads the overlay, keeping the real stock APK installed. See
+that directory's README for how it works and its current status per target.
 
 **B. Repackaged APK** — bake the overlay into a re-signed APK:
 
@@ -46,8 +43,7 @@ tools/build_modded_apk.sh  OpenROYALE.apk  OpenROYALE.modded.apk
 ```
 
 Needs only `python3`, `java`, `keytool`, `unzip`. The output is re-signed with a
-new key, so **uninstall the original OpenROYALE first**, and it is ~1 GB — the
-root injector avoids that.
+new key, so **uninstall the original OpenROYALE first**, and it is ~1 GB.
 
 ## Layout
 

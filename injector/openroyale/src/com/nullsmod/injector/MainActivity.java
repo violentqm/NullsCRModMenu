@@ -36,6 +36,10 @@ import java.util.concurrent.Executors;
  * OpenROYALE/Custom menu ships in both arm and arm64; the two Nulls menus are
  * arm64. The package box is always editable, so other packages of the same
  * modded server work. The libg CRC is logged, never enforced.
+ *
+ * This only does the file swap above. If a target verifies its own native
+ * libraries at startup and rejects the swap, that's a hard limitation — this
+ * app does not attempt to detect or evade that check.
  */
 public class MainActivity extends Activity {
 
@@ -193,54 +197,13 @@ public class MainActivity extends Activity {
         return "or_shim_" + abi + ".so";
     }
 
-    // OpenROYALE/Custom have anti-tamper that rejects a modified libscid_sdk.so,
-    // so they use runtime ptrace injection (no file change). Nulls has no such
-    // check, so it uses the companion-shim file swap.
+    // Companion-shim file swap: the one mechanism this app uses for every
+    // profile. It works cleanly when the target has no integrity check on its
+    // native libs (Nulls). A target that verifies libscid_sdk.so at startup
+    // (e.g. OpenROYALE) will detect the swap and refuse to run with it in
+    // place — that's a limitation to live with, not something this app tries
+    // to route around.
     void inject(Profile p, String pkg) {
-        if (p.kind.equals("or")) runtimeInject(p, pkg);
-        else injectFileSwap(p, pkg);
-    }
-
-    /** Attach to the already-running game and load the overlay into it, without
-     *  modifying any existing lib (libscid_sdk.so is untouched). */
-    void runtimeInject(Profile p, String pkg) {
-        try {
-            String apk = apkPath(pkg);
-            if (apk == null) { log(pkg + " is not installed."); return; }
-            Shell pr = su("pidof " + pkg + "\n");
-            String pid = pr.out.trim().isEmpty() ? "" : pr.out.trim().split("\\s+")[0];
-            if (pid.isEmpty()) { log("Launch " + pkg + " first — runtime inject attaches to the live game."); return; }
-            String parent = new File(apk).getParent();
-            String abi = detectAbi(parent, pkg);
-            String libDir = parent + "/lib/" + abi;
-            String dst = libDir + "/" + MENU_DEST;
-            log("Runtime-injecting into " + pkg + " (pid " + pid + ", " + abi + ")…");
-            File menu = stage(menuAsset(p, abi));      // or_menu_<abi>.so
-            File inj = stage("inject_" + abi);         // ptrace injector binary
-            StringBuilder s = new StringBuilder();
-            s.append("echo \"id: $(id 2>/dev/null)\"\n");
-            // allow ptrace: EPERM on PTRACE_ATTACH even as root comes from yama
-            // ptrace_scope and/or SELinux. Open every gate we can, then restore.
-            s.append("echo 0 > /proc/sys/kernel/yama/ptrace_scope 2>/dev/null; echo \"ptrace_scope now: $(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null)\"\n");
-            s.append("ENF=$(getenforce 2>/dev/null); setenforce 0 2>/dev/null; echo \"enforce now: $(getenforce 2>/dev/null) (was $ENF)\"\n");
-            // if setenforce is blocked, add a live SELinux allow-rule for ptrace
-            s.append("for T in su magisk kernelsu shell init; do magiskpolicy --live \"allow $T * process ptrace\" 2>/dev/null; done\n");
-            s.append("ksud sepolicy patch \"allow su * process ptrace\" 2>/dev/null\n");
-            // overlay in the app's own lib dir (permitted, non-writable load path);
-            // libscid_sdk.so is untouched so the integrity check stays clean
-            s.append("cp ").append(q(menu.getPath())).append(' ').append(q(dst)).append(" 2>/dev/null\n");
-            s.append("chown system:system ").append(q(dst)).append(" 2>/dev/null; chmod 0644 ").append(q(dst)).append(" 2>/dev/null\n");
-            s.append("chcon u:object_r:apk_data_file:s0 ").append(q(dst)).append(" 2>/dev/null; restorecon ").append(q(dst)).append(" 2>/dev/null\n");
-            s.append("cp ").append(q(inj.getPath())).append(" /data/local/tmp/.oinj 2>/dev/null; chmod 0755 /data/local/tmp/.oinj 2>/dev/null\n");
-            s.append("/data/local/tmp/.oinj -p ").append(pid).append(' ').append(q(dst)).append(" 2>&1\n");
-            s.append("[ \"$ENF\" = Enforcing ] && setenforce 1 2>/dev/null; true\n");
-            s.append("echo '--- overlay log ---'; cat /data/data/").append(pkg).append("/oroyale_overlay.log 2>/dev/null | tail -30\n");
-            Shell r = su(s.toString());
-            log(r.out.trim());
-        } catch (Exception e) { log("Error: " + e); }
-    }
-
-    void injectFileSwap(Profile p, String pkg) {
         try {
             log("Injecting " + p.name + " into " + pkg + "…");
             String apk = apkPath(pkg);

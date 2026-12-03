@@ -27,22 +27,10 @@ a rebuild under a different package name still works.
 The libg **version/CRC is only logged, never enforced** — any build/version of a
 given game injects without a mismatch prompt.
 
-## Two injection methods (auto-selected)
+## How it works
 
-- **OpenROYALE / Custom → runtime `ptrace` injection.** This client has
-  integrity protection that rejects a modified `libscid_sdk.so` (an obfuscated
-  `gfsqezd.aj` exception at startup), so the file-swap can't be used. Instead,
-  **launch the game first**, then tap **Inject menu**: the app attaches to the
-  live process and loads the overlay into memory, modifying no existing lib
-  (the overlay is dropped into the app's lib dir but `libscid_sdk.so` is left
-  untouched). Per-session — re-inject after each game restart. Best-effort vs
-  anti-tamper; may still be caught by anti-debug / runtime memory scans.
-- **Nulls / Nulls v2 → companion-shim file swap** (below). Nulls has no such
-  check, so the shim approach works and persists.
-
-## How it works (companion-shim, Nulls)
-
-With root it runs a `su` script against the installed game: back up the real
+Every profile uses the same mechanism — a companion-shim file swap. With root
+it runs a `su` script against the installed game: back up the real
 `libscid_sdk.so` → `.orig` (once), drop the menu as `.../lib/<abi>/clashserverlua.so`
 and a shim over `.../lib/<abi>/libscid_sdk.so`, fix owner/perms/SELinux context,
 and `am force-stop`. `libg.so` has `DT_NEEDED libscid_sdk.so`, so next launch
@@ -79,9 +67,13 @@ a recent `r8.jar` for D8, apksig, and the reference `REF_APK`).
 
 ## Status — read this
 
-**Untested on a device** (no 32-bit Android runtime here). The APK builds, signs
-and verifies, the dex is valid, and the mechanism mirrors the reference injector
-that works for Nulls. The OpenROYALE path specifically (arm32 + the forwarding
-shim's interaction with `libg`'s SCID symbols, and SELinux context on the copied
-files) still needs one on-device check — `adb logcat -s ORoyaleOverlay` for the
-overlay, plus the injector's on-screen log.
+**Nulls / Nulls v2:** confirmed working on-device.
+
+**OpenROYALE / Custom:** the overlay itself renders correctly once loaded (the
+GL-context fix above), but the *current live build* of this client checks its
+own native libraries at startup and refuses to run once `libscid_sdk.so` has
+been swapped (an obfuscated native abort a few seconds after launch). That's a
+hard limitation of the file-swap mechanism against a target that verifies its
+libs — this app doesn't attempt to detect or work around that check, so against
+such a build the menu will not load. It will keep working against any build of
+OpenROYALE (or another target) that doesn't have that check.
